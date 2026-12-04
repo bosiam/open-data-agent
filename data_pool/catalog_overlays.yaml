@@ -1,0 +1,29 @@
+- urn: traffic.ads_traffic_dau_d
+  domain: traffic
+  business_alias: ["DAU日表", "日活表", "daily active users"]
+  business_desc: "Daily active users aggregated by date and channel."
+  referenced_columns: [dt, channel, dau]
+  owner: traffic-owner
+  updated_by_source: manual
+  status: active
+
+- urn: product.ads_product_sales_d
+  domain: product
+  business_alias: ["商品销售日表", "product sales"]
+  business_desc: "Daily product sales leaderboard by category and brand."
+  referenced_columns: [dt, category, brand, sales_amt]
+  owner: product-owner
+  updated_by_source: manual
+  status: active
+
+- urn: trade.dwd_trade_orders_d
+  domain: trade
+  business_alias: ["订单明细表", "交易明细", "trade orders"]
+  business_desc: "Order-level transaction detail table."
+  referenced_columns: [order_id, dt, region, pay_amount, is_test, status]
+  enum_dicts:
+    region: ["华东", "华北", "华南", "西南"]
+    status: ["paid", "cancelled", "refunded"]
+  owner: trade-owner
+  updated_by_source: manual
+  status: active

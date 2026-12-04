@@ -1,0 +1,11 @@
+- role_name: user
+  allowed_tool_groups: ["A", "B", "C", "D"]
+  can_approve_release: false
+  enforce_sod: true
+  status: active
+
+- role_name: admin
+  allowed_tool_groups: ["A", "B", "C", "D"]
+  can_approve_release: true
+  enforce_sod: true
+  status: active

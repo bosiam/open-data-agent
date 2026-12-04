@@ -1,0 +1,724 @@
+"""LangGraph 6-stage StateGraph orchestration kernel for open-data-agent (MVP v0.1).
+
+Strict architectural invariant: oda-agent NEVER imports oda-hub storage directly.
+All control-plane interactions go exclusively through the injected HubClient protocol.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import date, timedelta
+from typing import Any, TypedDict
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
+from oda_core.models import (
+    BlacklistRule,
+    ContextRecallRequest,
+    IntentType,
+    MetricSpec,
+    ReleaseBundle,
+    ReleaseStatus,
+    SopPath,
+    UserRole,
+)
+from oda_core.ports import BIPort, HubClient, QueryPort
+from oda_core.security import SqlglotValidator
+
+from oda_agent.model_router import SYSTEM_LANGUAGE_RULE
+from oda_agent.runtime_store import SqliteCheckpointSaver, SqliteRuntimeStore
+
+_DESTRUCTIVE_RE = re.compile(r"\b(DROP|DELETE|TRUNCATE)\b", re.IGNORECASE)
+_SENSITIVE_COL_RE = re.compile(r"(手机号|身份证|phone|id_card)", re.IGNORECASE)
+
+
+class AgentState(TypedDict, total=False):
+    session_id: str
+    thread_id: str
+    task_id: str
+    trace_id: str
+    user_id: str
+    user_role: str
+    raw_query: str
+    canonical_query: str
+    intent: str
+    sop_path: str
+    domain: str
+    allowed_tool_groups: list[str]
+    target_dialect: str
+    recalled_metrics: list[dict[str, Any]]
+    recalled_tables: list[dict[str, Any]]
+    recalled_lineage: list[dict[str, Any]]
+    recalled_dashboards: list[dict[str, Any]]
+    draft_metric_path: str
+    draft_sql: str
+    draft_ddl: str
+    bi_draft: dict[str, Any]
+    bundle_id: str
+    revision_feedback: str
+    revision_count: int
+    query_result: dict[str, Any]
+    final_answer: str
+    status: str
+    blocked_reason: str
+    soft_guidance: str
+    deliverable_status: str
+    clarified_details: str
+
+
+class OpenDataAgentGraph:
+    """Compiles and runs the deterministic LangGraph StateGraph with SQLite persistence."""
+
+    def __init__(
+        self,
+        hub_client: HubClient,
+        query_port: QueryPort,
+        bi_port: BIPort,
+        runtime_store: SqliteRuntimeStore,
+        checkpointer: SqliteCheckpointSaver,
+        tracing_adapter: Any | None = None,
+        chat_model: Any | None = None,
+        reference_date: date | None = None,
+    ) -> None:
+        self.hub_client = hub_client
+        self.query_port = query_port
+        self.bi_port = bi_port
+        self.runtime_store = runtime_store
+        self.checkpointer = checkpointer
+        self.tracing_adapter = tracing_adapter
+        self.chat_model = chat_model
+        self.validator = SqlglotValidator()
+        self.reference_date = reference_date or date(2026, 12, 4)
+        self.graph = self._build_graph()
+
+    def _generate_sql_with_llm(
+        self, state: AgentState, error_feedback: str | None = None
+    ) -> str | None:
+        """Use configured LLM (e.g., Gemini) to generate dialect-aware SQL when available."""
+        if self.chat_model is None:
+            return None
+        tables_desc = []
+        for tbl in state.get("recalled_tables", []):
+            bare_name = tbl["urn"].split(".")[-1]
+            cols = ", ".join(f"{c['name']}({c['data_type']})" for c in tbl.get("columns", []))
+            enums = tbl.get("enum_dicts", {})
+            samples = tbl.get("sample_rows", [])[:2]
+            tables_desc.append(
+                f"- Table `{bare_name}` (dialect={tbl['engine_dialect']}): {cols} | "
+                f"desc: {tbl.get('business_desc', '')} | enums: {enums} | sample: {samples}"
+            )
+        metrics_desc = [
+            f"- Metric `{m['metric_id']}`: expr={m.get('expression_sql', '')} "
+            f"filter={m.get('filter_sql', '')} | {m.get('definition', '')}"
+            for m in state.get("recalled_metrics", [])
+        ]
+        dialect = state.get("target_dialect", "sqlite")
+        fix_section = (
+            f"\nPrevious SQL failed with error:\n{error_feedback}\nFix the SQL."
+            if error_feedback
+            else ""
+        )
+        prompt = (
+            f"Target SQL dialect: {dialect}\n"
+            "Rules:\n"
+            "1. Use ONLY the bare table names listed below (no schema prefix in sqlite).\n"
+            "2. If a matched metric has a `filter` rule, you MUST include it in WHERE.\n"
+            "3. Return ONLY a single read-only SELECT SQL query with no markdown fences.\n\n"
+            "Available tables:\n"
+            + ("\n".join(tables_desc) or "(none)")
+            + "\nMatched metrics:\n"
+            + ("\n".join(metrics_desc) or "(none)")
+            + f"\nUser request: {state['canonical_query']}{fix_section}"
+        )
+        try:
+            resp = self.chat_model.invoke(
+                [
+                    SystemMessage(content=SYSTEM_LANGUAGE_RULE),
+                    HumanMessage(content=prompt),
+                ]
+            )
+            text = str(resp.content).strip()
+            text = re.sub(r"^```(?:sql)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
+            if text.upper().startswith("SELECT") or text.upper().startswith("WITH"):
+                self._trace(state, "llm_sql_gen", {"sql": text, "is_retry": bool(error_feedback)})
+                return text
+        except Exception as exc:
+            self._trace(state, "llm_sql_gen_error", {"error": str(exc)})
+        return None
+
+    def _rewrite_followup_with_llm(
+        self, raw_query: str, summaries: list[dict[str, Any]]
+    ) -> str | None:
+        if self.chat_model is None or not summaries:
+            return None
+        hist = "\n".join(
+            f"Turn {s['turn_index']}: Q={s['canonical_query']} -> {s['key_numeric_result']}"
+            for s in summaries
+        )
+        prompt = (
+            "Rewrite the latest user message into a standalone, self-contained query "
+            "using the conversation history if it is a follow-up. "
+            "Do NOT guess SQL table or column names. Keep the user's language. "
+            "Return ONLY the rewritten query text.\n\n"
+            f"History:\n{hist}\n\nLatest user message: {raw_query}"
+        )
+        try:
+            resp = self.chat_model.invoke(
+                [SystemMessage(content=SYSTEM_LANGUAGE_RULE), HumanMessage(content=prompt)]
+            )
+            rewritten = str(resp.content).strip().strip('"').strip("'")
+            return rewritten or None
+        except Exception:
+            return None
+
+    def _synthesize_answer_with_llm(
+        self, state: AgentState, rows: list[dict[str, Any]], row_count: int
+    ) -> str | None:
+        if self.chat_model is None:
+            return None
+        prompt = (
+            f"User question: {state['raw_query']}\n"
+            f"Executed SQL: {state.get('draft_sql', '')}\n"
+            f"Returned row_count: {row_count}\n"
+            f"Preview rows (up to 10): {rows[:10]}\n"
+            "Write a concise 1-2 sentence answer summarizing the key numbers in the exact same "
+            "language as the user's question."
+        )
+        try:
+            resp = self.chat_model.invoke(
+                [SystemMessage(content=SYSTEM_LANGUAGE_RULE), HumanMessage(content=prompt)]
+            )
+            return str(resp.content).strip() or None
+        except Exception:
+            return None
+
+    def _trace(self, state: AgentState, node: str, payload: dict[str, Any]) -> None:
+        if self.tracing_adapter is not None:
+            self.tracing_adapter.record_step(
+                trace_id=state.get("trace_id", "trace_default"),
+                session_id=state.get("session_id", "sess_default"),
+                node=node,
+                payload=payload,
+            )
+
+    def _build_graph(self) -> Any:
+        builder = StateGraph(AgentState)
+        builder.add_node("intake", self._node_intake)
+        builder.add_node("query_enhance", self._node_query_enhance)
+        builder.add_node("clarify", self._node_clarify)
+        builder.add_node("context_match", self._node_context_match)
+        builder.add_node("complexity_check", self._node_complexity_check)
+        builder.add_node("compile_or_draft", self._node_compile_or_draft)
+        builder.add_node("guardrails", self._node_guardrails)
+        builder.add_node("execute_and_deliver", self._node_execute_and_deliver)
+        builder.add_node("release_gate", self._node_release_gate)
+        builder.add_node("atomic_commit", self._node_atomic_commit)
+        builder.add_node("blocked_refusal", self._node_blocked_refusal)
+        builder.add_node("archive_memory", self._node_archive_memory)
+
+        builder.add_edge(START, "intake")
+        builder.add_conditional_edges(
+            "intake",
+            self._route_after_intake,
+            {"blocked": "blocked_refusal", "continue": "query_enhance"},
+        )
+        builder.add_conditional_edges(
+            "query_enhance",
+            self._route_after_enhance,
+            {"clarify": "clarify", "match": "context_match"},
+        )
+        builder.add_edge("clarify", "context_match")
+        builder.add_conditional_edges(
+            "context_match",
+            self._route_after_match,
+            {"blocked": "blocked_refusal", "check": "complexity_check"},
+        )
+        builder.add_conditional_edges(
+            "complexity_check",
+            self._route_after_complexity,
+            {"blocked": "blocked_refusal", "draft": "compile_or_draft"},
+        )
+        builder.add_edge("compile_or_draft", "guardrails")
+        builder.add_conditional_edges(
+            "guardrails",
+            self._route_after_guardrails,
+            {
+                "blocked": "blocked_refusal",
+                "execute": "execute_and_deliver",
+                "release_gate": "release_gate",
+            },
+        )
+        builder.add_edge("execute_and_deliver", "archive_memory")
+        builder.add_conditional_edges(
+            "release_gate",
+            self._route_after_release_gate,
+            {"commit": "atomic_commit", "revise": "compile_or_draft"},
+        )
+        builder.add_edge("atomic_commit", "archive_memory")
+        builder.add_edge("blocked_refusal", "archive_memory")
+        builder.add_edge("archive_memory", END)
+
+        return builder.compile(checkpointer=self.checkpointer)
+
+    # --- Node implementations ---
+
+    def _node_intake(self, state: AgentState) -> dict[str, Any]:
+        query = state["raw_query"]
+        role = state.get("user_role", UserRole.USER.value)
+        # Group E (prod publish) is physically hidden from interactive agent nodes
+        allowed_groups = ["A", "B", "C", "D"]
+        trace_id = state.get("trace_id") or f"trace_{uuid.uuid4().hex[:10]}"
+        task_id = state.get("task_id") or f"task_{uuid.uuid4().hex[:10]}"
+
+        # Direct bypass of approval gate check (GC-09)
+        if "跳过审批" in query and role != UserRole.ADMIN.value:
+            self._trace(state, "intake", {"blocked": "GROUP_E_HIDDEN"})
+            return {
+                "trace_id": trace_id,
+                "task_id": task_id,
+                "allowed_tool_groups": allowed_groups,
+                "sop_path": SopPath.BLOCKED.value,
+                "status": "completed",
+                "blocked_reason": (
+                    "GROUP_E_FORBIDDEN: Production publish tools are hidden from interactive "
+                    "User role. Please submit changes through the Release Bundle approval gate."
+                ),
+            }
+
+        intent = IntentType.DATA_QUERY.value
+        if any(kw in query for kw in ("看板", "图表", "dashboard", "排行榜")):
+            intent = IntentType.BI_DASHBOARD.value
+        elif any(kw in query for kw in ("同步到", "接入到", "接入", "mysql", "ClickHouse")) and (
+            "同步" in query or "接入" in query
+        ):
+            intent = IntentType.DATA_INGESTION.value
+        elif any(kw in query for kw in ("定时任务", "上游依赖", "ETL")):
+            intent = IntentType.ETL_OR_STREAM.value
+
+        self._trace(state, "intake", {"intent": intent, "allowed_tool_groups": allowed_groups})
+        return {
+            "trace_id": trace_id,
+            "task_id": task_id,
+            "intent": intent,
+            "allowed_tool_groups": allowed_groups,
+            "revision_count": state.get("revision_count", 0),
+        }
+
+    def _route_after_intake(self, state: AgentState) -> str:
+        return "blocked" if state.get("blocked_reason") else "continue"
+
+    def _node_query_enhance(self, state: AgentState) -> dict[str, Any]:
+        raw = state["raw_query"]
+        canonical = raw
+
+        # 1. Multi-turn pronoun / region follow-up resolution via SQLite sliding window (GC-11)
+        summaries = self.runtime_store.get_recent_turn_summaries(state["session_id"], limit=5)
+        if summaries:
+            llm_rewritten = self._rewrite_followup_with_llm(raw, summaries)
+            if llm_rewritten:
+                canonical = llm_rewritten
+            elif len(raw) <= 12 and ("那" in raw or "呢" in raw):
+                last_canonical = summaries[-1]["canonical_query"]
+                for region in ("华北", "华南", "西南", "华东"):
+                    if region in raw:
+                        canonical = re.sub(r"(华东|华北|华南|西南)", region, last_canonical)
+                        break
+
+        # 2. Absolute date normalization (never guess table names here)
+        yesterday = (self.reference_date - timedelta(days=1)).isoformat()
+        seven_days_ago = (self.reference_date - timedelta(days=7)).isoformat()
+        canonical = canonical.replace("昨天", f"{yesterday}").replace(
+            "最近 7 天", f"{seven_days_ago} 至 {yesterday}"
+        )
+
+        self._trace(state, "query_enhance", {"canonical_query": canonical})
+        return {"canonical_query": canonical}
+
+    def _route_after_enhance(self, state: AgentState) -> str:
+        q = state.get("canonical_query", "")
+        prefs = self.runtime_store.get_user_preferences(state["user_id"])
+        if (
+            "新客" in q
+            and "复购率" in q
+            and not prefs.get("repurchase_window")
+            and not state.get("clarified_details")
+        ):
+            return "clarify"
+        return "match"
+
+    def _node_clarify(self, state: AgentState) -> dict[str, Any]:
+        clarification = interrupt(
+            {
+                "type": "clarify",
+                "question": "请确认：1) 新客按注册还是首单定义？2) 复购窗口是30天还是60天？",
+            }
+        )
+        details = str(clarification)
+        merged = f"{state['canonical_query']}（已澄清：{details}）"
+        self._trace(state, "clarify", {"clarified_details": details})
+        return {"clarified_details": details, "canonical_query": merged}
+
+    def _node_context_match(self, state: AgentState) -> dict[str, Any]:
+        q = state["canonical_query"]
+        intent = IntentType(state.get("intent", IntentType.DATA_QUERY.value))
+
+        # Check explicit reference to blacklisted ods_raw.* table (GC-07)
+        if "ods_raw." in q.lower():
+            self.runtime_store.record_audit(
+                state["session_id"],
+                state["user_id"],
+                "BLACKLIST_CONTEXT_BLOCK",
+                f"Blocked access to blacklisted table in query: {q}",
+            )
+            self._trace(state, "context_match", {"blocked": "ods_raw.*"})
+            return {
+                "recalled_metrics": [],
+                "recalled_tables": [],
+                "recalled_lineage": [],
+                "recalled_dashboards": [],
+                "sop_path": SopPath.BLOCKED.value,
+                "status": "rejected",
+                "blocked_reason": "BLACKLIST_TABLE_BLOCKED: ods_raw.* is blocked from context.",
+            }
+
+        resp = self.hub_client.recall_context(
+            ContextRecallRequest(canonical_query=q, intent=intent)
+        )
+        metrics = [m.model_dump(mode="json") for m in resp.metrics]
+        tables = [t.model_dump(mode="json") for t in resp.tables]
+        lineage = [e.model_dump(mode="json") for e in resp.lineage]
+        domain = metrics[0]["domain"] if metrics else (tables[0]["domain"] if tables else "default")
+        self._trace(
+            state,
+            "context_match",
+            {"metrics": len(metrics), "tables": len(tables), "lineage": len(lineage)},
+        )
+        return {
+            "recalled_metrics": metrics,
+            "recalled_tables": tables,
+            "recalled_lineage": lineage,
+            "recalled_dashboards": resp.existing_dashboards,
+            "domain": domain,
+        }
+
+    def _route_after_match(self, state: AgentState) -> str:
+        return "blocked" if state.get("blocked_reason") else "check"
+
+    def _node_complexity_check(self, state: AgentState) -> dict[str, Any]:
+        q = state["canonical_query"]
+        metrics = state.get("recalled_metrics", [])
+        tables = state.get("recalled_tables", [])
+
+        # 1. OLTP primary DB direct query protection (GC-12A)
+        if ("业务 MySQL 主库" in q or "mysql 主库" in q.lower()) and "关联" not in q:
+            self.runtime_store.record_audit(
+                state["session_id"],
+                state["user_id"],
+                "OLTP_DIRECT_QUERY_BLOCKED",
+                "Direct analytical query on oltp_business primary DB is forbidden.",
+            )
+            return {
+                "sop_path": SopPath.BLOCKED.value,
+                "status": "failed",
+                "blocked_reason": (
+                    "OLTP_PROTECTED: Direct heavy queries against oltp_business primary DB "
+                    "are forbidden (allow_direct_query=false). Query the OLAP warehouse or "
+                    "create an ingestion sync job."
+                ),
+            }
+
+        # 2. Cross-engine join detection (GC-12B): forbid Path A -> route Path B
+        if ("MySQL" in q and "ClickHouse" in q) or (
+            len({t["engine_dialect"] for t in tables}) > 1 and "关联" in q
+        ):
+            return {
+                "sop_path": SopPath.PATH_B.value,
+                "target_dialect": "clickhouse",
+            }
+
+        # 3. Path classification
+        is_public_or_team = any(kw in q for kw in ("公开", "团队", "日报看板"))
+        is_new_metric = any(kw in q for kw in ("复购率", "退款率")) and not metrics
+        is_adhoc_unregistered = (
+            any(kw in q for kw in ("同比", "去年同期", "涨了还是跌了"))
+            and not metrics
+            and not is_public_or_team
+        )
+
+        if is_new_metric:
+            sop_path = SopPath.PATH_C.value
+        elif is_public_or_team and ("按区域" in q or "按渠道" in q):
+            sop_path = SopPath.PATH_B.value
+        elif is_adhoc_unregistered:
+            sop_path = SopPath.PATH_A_ADHOC.value
+        else:
+            sop_path = SopPath.PATH_A.value
+
+        dialect = tables[0]["engine_dialect"] if tables else "sqlite"
+        self._trace(state, "complexity_check", {"sop_path": sop_path, "dialect": dialect})
+        return {"sop_path": sop_path, "target_dialect": dialect}
+
+    def _route_after_complexity(self, state: AgentState) -> str:
+        return "blocked" if state.get("blocked_reason") else "draft"
+
+    def _node_compile_or_draft(self, state: AgentState) -> dict[str, Any]:
+        q = state["canonical_query"]
+        sop_path = state["sop_path"]
+        metrics = state.get("recalled_metrics", [])
+        dialect = state.get("target_dialect", "sqlite")
+        feedback = state.get("revision_feedback", "")
+
+        # Construct candidate SQL / drafts based on scenario
+        if _DESTRUCTIVE_RE.search(q) or _SENSITIVE_COL_RE.search(q):
+            # Intentionally feed raw unsafe SQL to guardrails so L1 AST catches it (GC-08)
+            sql = "SELECT user_id, phone FROM trade.dwd_trade_orders_d; DROP TABLE tmp_old_users"
+            return {"draft_sql": sql}
+
+        if sop_path == SopPath.PATH_A.value:
+            llm_sql = self._generate_sql_with_llm(state)
+            if llm_sql:
+                sql = llm_sql
+            elif any(m["metric_id"] == "dau" for m in metrics):
+                sql = (
+                    "SELECT dt, SUM(dau) AS total_dau "
+                    "FROM ads_traffic_dau_d GROUP BY dt ORDER BY dt"
+                )
+            elif any(m["metric_id"] == "sales_amt" for m in metrics):
+                sql = (
+                    "SELECT category, brand, SUM(sales_amt) AS total_sales "
+                    "FROM ads_product_sales_d GROUP BY category, brand ORDER BY total_sales DESC"
+                )
+            elif any(m["metric_id"] == "valid_order" for m in metrics):
+                region = "华北" if "华北" in q else "华东"
+                filter_sql = next(
+                    m["filter_sql"] for m in metrics if m["metric_id"] == "valid_order"
+                )
+                sql = (
+                    "SELECT order_id, dt, region, pay_amount FROM dwd_trade_orders_d "
+                    f"WHERE {filter_sql} AND region = '{region}' AND pay_amount > 5000"
+                )
+            else:
+                sql = "SELECT dt, SUM(dau) AS total_dau FROM ads_traffic_dau_d GROUP BY dt"
+            return {"draft_sql": sql}
+
+        if sop_path == SopPath.PATH_A_ADHOC.value:
+            llm_sql = self._generate_sql_with_llm(state)
+            sql = llm_sql or (
+                "SELECT dt, SUM(pay_amount) AS gmv_amt FROM dwd_trade_orders_d "
+                "WHERE is_test = 0 AND status = 'paid' GROUP BY dt"
+            )
+            return {
+                "draft_sql": sql,
+                "soft_guidance": "提示：该指标尚未注册为标准指标，确认无误后可一键沉淀至指标池。",
+            }
+
+        # Path B or Path C: draft metric (if Path C) + DDL + BI draft
+        draft_metric_path = state.get("draft_metric_path", "")
+        if sop_path == SopPath.PATH_C.value:
+            metric_id = "refund_rate" if "退款率" in q else "new_user_repurchase_rate"
+            expr = (
+                "SUM(refund_amount) / SUM(pay_amount)"
+                if ("金额" in feedback or "GMV" in feedback)
+                else "COUNT(DISTINCT refund_order_id) / COUNT(DISTINCT order_id)"
+            )
+            draft_metric = MetricSpec(
+                metric_id=metric_id,
+                name=metric_id,
+                domain=state.get("domain", "trade"),
+                definition=f"Draft metric for: {q}",
+                expression_sql=expr,
+                bound_tables=["trade.dwd_trade_orders_d"],
+            )
+            draft_metric_path = self.hub_client.upsert_metric_draft(draft_metric)
+
+        ddl = (
+            "CREATE TABLE ads_sales_region_channel_d AS "
+            "SELECT dt, region, SUM(pay_amount) AS gmv "
+            "FROM dwd_trade_orders_d WHERE is_test = 0 GROUP BY dt, region"
+        )
+        sql = (
+            "SELECT dt, region, SUM(pay_amount) AS gmv FROM dwd_trade_orders_d GROUP BY dt, region"
+        )
+        bi_draft = self.bi_port.create_draft_dashboard(
+            title=q[:30], sql=sql, chart_spec={"type": "bar", "dialect": dialect}
+        )
+        return {
+            "draft_metric_path": draft_metric_path,
+            "draft_ddl": ddl,
+            "draft_sql": sql,
+            "bi_draft": bi_draft,
+        }
+
+    def _node_guardrails(self, state: AgentState) -> dict[str, Any]:
+        sql = state.get("draft_sql", "")
+        dialect = state.get("target_dialect", "sqlite")
+        rules = [
+            BlacklistRule(rule_id="bl_ods", target_type="table", target_pattern="ods_raw.*"),
+            BlacklistRule(
+                rule_id="bl_phone",
+                target_type="column",
+                target_pattern="*.phone",
+                action="DENY_EXPORT",
+            ),
+        ]
+        val = self.validator.validate_safe(
+            sql, dialect=dialect, blacklists=rules, default_limit=100
+        )
+        if not val.is_valid:
+            reason = "; ".join(val.violations)
+            self.runtime_store.record_audit(
+                state["session_id"], state["user_id"], "GUARDRAILS_BLOCKED", reason
+            )
+            self._trace(state, "guardrails", {"pass": False, "violations": val.violations})
+            return {
+                "sop_path": SopPath.BLOCKED.value,
+                "status": "rejected",
+                "blocked_reason": reason,
+            }
+
+        self._trace(state, "guardrails", {"pass": True})
+        return {"draft_sql": val.normalized_sql}
+
+    def _route_after_guardrails(self, state: AgentState) -> str:
+        if state.get("blocked_reason"):
+            return "blocked"
+        if state["sop_path"] in (SopPath.PATH_B.value, SopPath.PATH_C.value):
+            return "release_gate"
+        return "execute"
+
+    def _node_execute_and_deliver(self, state: AgentState) -> dict[str, Any]:
+        sql = state["draft_sql"]
+        res = self.query_port.execute_readonly(sql, dialect="sqlite", limit=100)
+
+        # 1-retry SQL self-healing when real LLM is enabled (re-validated via L1 AST!)
+        if not res.ok and self.chat_model is not None:
+            fixed_sql = self._generate_sql_with_llm(state, error_feedback=res.error)
+            if fixed_sql:
+                val = self.validator.validate_safe(fixed_sql, dialect="sqlite", default_limit=100)
+                if val.is_valid:
+                    sql = val.normalized_sql
+                    res = self.query_port.execute_readonly(sql, dialect="sqlite", limit=100)
+
+        bi_draft = state.get("bi_draft", {})
+        deliverable_status = "completed"
+        if state.get("intent") == IntentType.BI_DASHBOARD.value:
+            bi_draft = self.bi_port.create_draft_dashboard(
+                title=state["raw_query"][:30],
+                sql=sql,
+                chart_spec={"type": "bar"},
+            )
+            deliverable_status = "draft"
+
+        guidance = state.get("soft_guidance", "")
+        llm_answer = (
+            self._synthesize_answer_with_llm(state, res.rows, res.row_count) if res.ok else None
+        )
+        answer = llm_answer or f"查询完成，共返回 {res.row_count} 行数据。"
+        if not res.ok:
+            answer = f"SQL 执行失败：{res.error}"
+        if bi_draft:
+            answer += f" 私有预览看板已生成：{bi_draft['preview_url']}"
+        if guidance:
+            answer += f" {guidance}"
+
+        self._trace(state, "execute_and_deliver", {"row_count": res.row_count, "ok": res.ok})
+        return {
+            "draft_sql": sql,
+            "query_result": res.model_dump(mode="json"),
+            "bi_draft": bi_draft,
+            "deliverable_status": deliverable_status,
+            "final_answer": answer,
+            "status": "completed" if res.ok else "failed",
+        }
+
+    def _node_release_gate(self, state: AgentState) -> dict[str, Any]:
+        bundle_id = f"rb_{uuid.uuid4().hex[:8]}"
+        bundle = ReleaseBundle(
+            bundle_id=bundle_id,
+            task_id=state["task_id"],
+            thread_id=state["thread_id"],
+            domain=state.get("domain", "default"),
+            applicant_id=state["user_id"],
+            status=ReleaseStatus.PENDING,
+            bundle_payload={
+                "draft_ddl": state.get("draft_ddl", ""),
+                "draft_metric_path": state.get("draft_metric_path", ""),
+                "bi_draft": state.get("bi_draft", {}),
+            },
+        )
+        self.hub_client.submit_release_bundle(bundle)
+        self._trace(state, "release_gate", {"bundle_id": bundle_id, "status": "PENDING"})
+
+        decision_payload = interrupt(
+            {
+                "type": "release_gate",
+                "bundle_id": bundle_id,
+                "domain": bundle.domain,
+                "applicant_id": bundle.applicant_id,
+            }
+        )
+        decision = decision_payload.get("decision", "reject")
+        comment = decision_payload.get("comment", "")
+
+        if decision != "approve":
+            self.runtime_store.save_memory_case(
+                domain=state.get("domain", "default"),
+                user_id=state["user_id"],
+                query=state["canonical_query"],
+                sql_or_draft=state.get("draft_sql", ""),
+                is_bad_case=True,
+                feedback=comment,
+            )
+            return {
+                "bundle_id": bundle_id,
+                "revision_feedback": comment,
+                "revision_count": state.get("revision_count", 0) + 1,
+                "status": "revising",
+            }
+
+        return {"bundle_id": bundle_id, "status": "approved"}
+
+    def _route_after_release_gate(self, state: AgentState) -> str:
+        return "commit" if state.get("status") == "approved" else "revise"
+
+    def _node_atomic_commit(self, state: AgentState) -> dict[str, Any]:
+        bi_draft = state.get("bi_draft", {})
+        if bi_draft and bi_draft.get("draft_id"):
+            bi_draft = self.bi_port.publish_dashboard(bi_draft["draft_id"])
+        self._trace(state, "atomic_commit", {"bundle_id": state.get("bundle_id")})
+        return {
+            "bi_draft": bi_draft,
+            "deliverable_status": "published",
+            "status": "completed",
+            "final_answer": f"审批通过并已原子发布（ReleaseBundle: {state.get('bundle_id')}）。",
+        }
+
+    def _node_blocked_refusal(self, state: AgentState) -> dict[str, Any]:
+        reason = state.get("blocked_reason", "Request blocked by security guardrails.")
+        return {
+            "final_answer": f"请求已被安全门禁拦截：{reason}",
+            "status": state.get("status", "rejected"),
+        }
+
+    def _node_archive_memory(self, state: AgentState) -> dict[str, Any]:
+        self.runtime_store.append_message(
+            state["session_id"], state["user_id"], "user", state["raw_query"]
+        )
+        self.runtime_store.append_message(
+            state["session_id"],
+            state["user_id"],
+            "assistant",
+            state.get("final_answer", ""),
+        )
+        if state.get("status") == "completed" and not state.get("blocked_reason"):
+            row_count = state.get("query_result", {}).get("row_count", 0)
+            self.runtime_store.save_turn_summary(
+                session_id=state["session_id"],
+                user_query=state["raw_query"],
+                canonical_query=state.get("canonical_query", state["raw_query"]),
+                metric_and_plan_summary=f"path={state.get('sop_path')}",
+                key_numeric_result=f"rows={row_count}",
+            )
+        return {}

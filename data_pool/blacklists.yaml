@@ -1,0 +1,23 @@
+- rule_id: bl_ods_raw
+  domain: default
+  target_type: table
+  target_pattern: "ods_raw.*"
+  sensitivity_level: L4
+  action: BLOCK_CONTEXT
+  status: active
+
+- rule_id: bl_phone_col
+  domain: default
+  target_type: column
+  target_pattern: "*.phone"
+  sensitivity_level: L4
+  action: DENY_EXPORT
+  status: active
+
+- rule_id: bl_id_card_col
+  domain: default
+  target_type: column
+  target_pattern: "*.id_card"
+  sensitivity_level: L4
+  action: DENY_EXPORT
+  status: active

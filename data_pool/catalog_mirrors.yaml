@@ -1,0 +1,55 @@
+- urn: traffic.ads_traffic_dau_d
+  source_id: dw_demo_sqlite
+  engine_dialect: sqlite
+  source_system: builtin_demo
+  partition_keys: [dt]
+  row_count_est: 365
+  columns:
+    - { name: dt, data_type: TEXT, comment: "Date YYYY-MM-DD" }
+    - { name: channel, data_type: TEXT, comment: "Acquisition channel" }
+    - { name: dau, data_type: INTEGER, comment: "Daily active users" }
+  sample_rows:
+    - { dt: "2026-12-01", channel: "app", dau: 12450 }
+
+- urn: product.ads_product_sales_d
+  source_id: dw_demo_sqlite
+  engine_dialect: sqlite
+  source_system: builtin_demo
+  partition_keys: [dt]
+  row_count_est: 5000
+  columns:
+    - { name: dt, data_type: TEXT, comment: "Date YYYY-MM-DD" }
+    - { name: category, data_type: TEXT, comment: "Product category" }
+    - { name: brand, data_type: TEXT, comment: "Brand name" }
+    - { name: sales_qty, data_type: INTEGER, comment: "Units sold" }
+    - { name: sales_amt, data_type: REAL, comment: "Gross sales amount" }
+  sample_rows:
+    - { dt: "2026-12-01", category: "Electronics", brand: "Acme", sales_qty: 120, sales_amt: 89000.0 }
+
+- urn: trade.dwd_trade_orders_d
+  source_id: dw_demo_sqlite
+  engine_dialect: sqlite
+  source_system: builtin_demo
+  partition_keys: [dt]
+  row_count_est: 20000
+  columns:
+    - { name: order_id, data_type: TEXT, comment: "Order ID" }
+    - { name: dt, data_type: TEXT, comment: "Order date YYYY-MM-DD" }
+    - { name: user_id, data_type: TEXT, comment: "Buyer ID" }
+    - { name: region, data_type: TEXT, comment: "Shipping region" }
+    - { name: pay_amount, data_type: REAL, comment: "Paid amount" }
+    - { name: is_test, data_type: INTEGER, comment: "1 if test order" }
+    - { name: status, data_type: TEXT, comment: "paid | cancelled | refunded" }
+  sample_rows:
+    - { order_id: "ORD-1001", dt: "2026-12-01", user_id: "U001", region: "华东", pay_amount: 6200.0, is_test: 0, status: "paid" }
+
+- urn: ods_raw.user_orders
+  source_id: biz_mysql_prod
+  engine_dialect: mysql
+  source_system: mysql_primary
+  partition_keys: []
+  row_count_est: 1000000
+  columns:
+    - { name: order_id, data_type: VARCHAR, comment: "Order ID" }
+    - { name: phone, data_type: VARCHAR, comment: "Buyer raw phone" }
+    - { name: pay_amount, data_type: DECIMAL, comment: "Paid amount" }

@@ -1,0 +1,111 @@
+"""Vendor-neutral SPI Protocol interfaces for open-data-agent."""
+
+from __future__ import annotations
+
+from typing import Any, Protocol, runtime_checkable
+
+from oda_core.models import (
+    BlacklistRule,
+    CatalogBusinessOverlay,
+    CatalogPhysicalMirror,
+    ContextRecallRequest,
+    ContextRecallResponse,
+    DataSource,
+    LineageEdge,
+    MetricSpec,
+    QueryExecutionResult,
+    QueryExplainResult,
+    ReleaseBundle,
+    ReleaseDecision,
+    RolePolicy,
+    SqlValidationResult,
+)
+
+
+@runtime_checkable
+class HubRepository(Protocol):
+    """Storage abstraction for oda-hub (YamlFileHubRepository in MVP -> SqlAlchemyHubRepository)."""
+
+    def list_data_sources(self) -> list[DataSource]: ...
+    def list_physical_mirrors(self) -> list[CatalogPhysicalMirror]: ...
+    def list_business_overlays(self) -> list[CatalogBusinessOverlay]: ...
+    def list_metrics(self, active_only: bool = True) -> list[MetricSpec]: ...
+    def list_lineage(self) -> list[LineageEdge]: ...
+    def list_blacklists(self, active_only: bool = True) -> list[BlacklistRule]: ...
+    def list_role_policies(self) -> list[RolePolicy]: ...
+
+    def sync_physical_mirror(self, mirror: CatalogPhysicalMirror) -> CatalogBusinessOverlay | None:
+        """Upsert physical mirror ONLY; never overwrite business overlay fields.
+        If a referenced column was dropped, marks overlay.drift_warning = True.
+        """
+        ...
+
+    def save_metric_draft(self, metric: MetricSpec) -> str:
+        """Persist an agent-produced metric draft without overwriting active manual specs."""
+        ...
+
+    def save_release_bundle(self, bundle: ReleaseBundle) -> ReleaseBundle: ...
+    def get_release_bundle(self, bundle_id: str) -> ReleaseBundle | None: ...
+    def list_release_bundles(self) -> list[ReleaseBundle]: ...
+    def disable_metric(self, metric_id: str) -> MetricSpec:
+        """Soft-disable only (No Physical Delete)."""
+        ...
+
+
+@runtime_checkable
+class HubClient(Protocol):
+    """Strict boundary between oda-agent and oda-hub (InProcessHubClient | HttpHubClient)."""
+
+    def recall_context(self, request: ContextRecallRequest) -> ContextRecallResponse: ...
+    def upsert_metric_draft(self, metric: MetricSpec) -> str: ...
+    def submit_release_bundle(self, bundle: ReleaseBundle) -> ReleaseBundle: ...
+    def decide_release(self, bundle_id: str, decision: ReleaseDecision) -> ReleaseBundle: ...
+
+
+@runtime_checkable
+class SqlEnginePort(Protocol):
+    """Multi-dialect SQL AST safety validator, guardrail injector, and transpiler."""
+
+    def validate_safe(
+        self,
+        sql: str,
+        dialect: str = "sqlite",
+        blacklists: list[BlacklistRule] | None = None,
+        allow_ddl: bool = False,
+        default_limit: int | None = 100,
+    ) -> SqlValidationResult: ...
+
+    def transpile(self, sql: str, read_dialect: str, write_dialect: str) -> str: ...
+
+
+@runtime_checkable
+class QueryPort(Protocol):
+    """Read-only data warehouse query execution port."""
+
+    def explain_sql(self, sql: str, dialect: str = "sqlite") -> QueryExplainResult: ...
+    def execute_readonly(
+        self, sql: str, dialect: str = "sqlite", limit: int = 100
+    ) -> QueryExecutionResult: ...
+
+
+@runtime_checkable
+class IngestionPort(Protocol):
+    """Heterogeneous data ingestion port (e.g., MySQL -> ClickHouse/Hive via SeaTunnel/DataX)."""
+
+    def generate_sync_spec(
+        self, source_urn: str, target_urn: str, incremental_column: str | None = None
+    ) -> dict[str, Any]: ...
+
+    def submit_draft_sync(self, spec: dict[str, Any]) -> dict[str, Any]: ...
+    def publish_sync(self, draft_id: str) -> dict[str, Any]: ...
+
+
+@runtime_checkable
+class BIPort(Protocol):
+    """BI dashboard draft & publish port."""
+
+    def create_draft_dashboard(
+        self, title: str, sql: str, chart_spec: dict[str, Any]
+    ) -> dict[str, Any]: ...
+
+    def publish_dashboard(self, draft_id: str) -> dict[str, Any]: ...

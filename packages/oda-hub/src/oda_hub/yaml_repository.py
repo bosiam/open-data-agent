@@ -1,0 +1,201 @@
+"""YAML file-backed HubRepository for MVP v0.1 (zero DB/vector-DB dependencies)."""
+
+from __future__ import annotations
+
+import fnmatch
+from pathlib import Path
+from typing import Any
+
+import yaml
+from oda_core.models import (
+    AssetStatus,
+    BlacklistRule,
+    CatalogBusinessOverlay,
+    CatalogPhysicalMirror,
+    DataSource,
+    LineageEdge,
+    MergedTableCatalog,
+    MetricSpec,
+    ReleaseBundle,
+    RolePolicy,
+    UpdatedBySource,
+)
+
+
+class YamlFileHubRepository:
+    """MVP file-backed repository under data_pool/*.yaml with drafts/ isolation."""
+
+    def __init__(self, data_pool_dir: str | Path) -> None:
+        self.root = Path(data_pool_dir)
+        self.drafts_dir = self.root / "drafts"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.drafts_dir.mkdir(parents=True, exist_ok=True)
+
+    def _read_yaml_list(self, filename: str) -> list[dict[str, Any]]:
+        path = self.root / filename
+        if not path.exists():
+            return []
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+
+    def _write_yaml(self, path: Path, payload: Any) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+
+    def list_data_sources(self) -> list[DataSource]:
+        return [
+            DataSource.model_validate(item) for item in self._read_yaml_list("data_sources.yaml")
+        ]
+
+    def list_physical_mirrors(self) -> list[CatalogPhysicalMirror]:
+        return [
+            CatalogPhysicalMirror.model_validate(item)
+            for item in self._read_yaml_list("catalog_mirrors.yaml")
+        ]
+
+    def list_business_overlays(self) -> list[CatalogBusinessOverlay]:
+        return [
+            CatalogBusinessOverlay.model_validate(item)
+            for item in self._read_yaml_list("catalog_overlays.yaml")
+        ]
+
+    def list_merged_catalog(self) -> list[MergedTableCatalog]:
+        sources = {ds.source_id: ds for ds in self.list_data_sources()}
+        overlays = {ov.urn: ov for ov in self.list_business_overlays()}
+        merged: list[MergedTableCatalog] = []
+        for mirror in self.list_physical_mirrors():
+            ov = overlays.get(mirror.urn)
+            if ov and ov.status != AssetStatus.ACTIVE:
+                continue
+            ds = sources.get(mirror.source_id)
+            merged.append(
+                MergedTableCatalog(
+                    urn=mirror.urn,
+                    source_id=mirror.source_id,
+                    source_role=ds.source_role if ds else "olap_warehouse",
+                    allow_direct_query=ds.allow_direct_query if ds else True,
+                    engine_dialect=mirror.engine_dialect,
+                    domain=ov.domain if ov else "default",
+                    business_alias=ov.business_alias if ov else [],
+                    business_desc=ov.business_desc if ov else "",
+                    columns=mirror.columns,
+                    partition_keys=mirror.partition_keys,
+                    sensitivity_overrides=ov.sensitivity_overrides if ov else {},
+                    enum_dicts=ov.enum_dicts if ov else {},
+                    sample_rows=mirror.sample_rows,
+                    drift_warning=ov.drift_warning if ov else False,
+                )
+            )
+        return merged
+
+    def list_metrics(self, active_only: bool = True) -> list[MetricSpec]:
+        metrics = [MetricSpec.model_validate(item) for item in self._read_yaml_list("metrics.yaml")]
+        if active_only:
+            return [m for m in metrics if m.status == AssetStatus.ACTIVE]
+        return metrics
+
+    def list_lineage(self) -> list[LineageEdge]:
+        return [LineageEdge.model_validate(item) for item in self._read_yaml_list("lineage.yaml")]
+
+    def list_blacklists(self, active_only: bool = True) -> list[BlacklistRule]:
+        rules = [
+            BlacklistRule.model_validate(item)
+            for item in self._read_yaml_list("blacklists.yaml")
+            if item.get("rule_id")
+        ]
+        if active_only:
+            return [r for r in rules if r.status == AssetStatus.ACTIVE]
+        return rules
+
+    def list_role_policies(self) -> list[RolePolicy]:
+        path = self.root / "roles.yaml"
+        if not path.exists():
+            return []
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+        return [RolePolicy.model_validate(item) for item in raw]
+
+    def sync_physical_mirror(self, mirror: CatalogPhysicalMirror) -> CatalogBusinessOverlay | None:
+        """Upsert physical mirror ONLY; set drift_warning if a referenced column was dropped."""
+        mirrors = self.list_physical_mirrors()
+        updated_mirrors = [m for m in mirrors if m.urn != mirror.urn]
+        updated_mirrors.append(mirror)
+        self._write_yaml(
+            self.root / "catalog_mirrors.yaml",
+            [m.model_dump(mode="json") for m in updated_mirrors],
+        )
+
+        overlays = self.list_business_overlays()
+        physical_col_names = {c.name for c in mirror.columns}
+        affected_overlay: CatalogBusinessOverlay | None = None
+        for idx, ov in enumerate(overlays):
+            if ov.urn == mirror.urn:
+                missing = [c for c in ov.referenced_columns if c not in physical_col_names]
+                if missing:
+                    ov = ov.model_copy(update={"drift_warning": True})
+                    overlays[idx] = ov
+                    self._write_yaml(
+                        self.root / "catalog_overlays.yaml",
+                        [o.model_dump(mode="json") for o in overlays],
+                    )
+                affected_overlay = ov
+                break
+        return affected_overlay
+
+    def save_metric_draft(self, metric: MetricSpec) -> str:
+        """Write agent metric draft into drafts/ without overwriting manual metrics.yaml."""
+        draft = metric.model_copy(
+            update={
+                "status": AssetStatus.DRAFT,
+                "updated_by_source": UpdatedBySource.AGENT_DRAFT,
+            }
+        )
+        draft_path = self.drafts_dir / f"metric_{draft.metric_id}.yaml"
+        self._write_yaml(draft_path, draft.model_dump(mode="json"))
+        return str(draft_path)
+
+    def disable_metric(self, metric_id: str) -> MetricSpec:
+        """Soft-disable a metric (No Physical Delete)."""
+        metrics = self.list_metrics(active_only=False)
+        for idx, metric in enumerate(metrics):
+            if metric.metric_id == metric_id:
+                disabled = metric.model_copy(
+                    update={"status": AssetStatus.DISABLED, "version": metric.version + 1}
+                )
+                metrics[idx] = disabled
+                self._write_yaml(
+                    self.root / "metrics.yaml",
+                    [m.model_dump(mode="json") for m in metrics],
+                )
+                return disabled
+        raise KeyError(f"Metric not found: {metric_id}")
+
+    def save_release_bundle(self, bundle: ReleaseBundle) -> ReleaseBundle:
+        bundle_path = self.drafts_dir / f"release_{bundle.bundle_id}.yaml"
+        self._write_yaml(bundle_path, bundle.model_dump(mode="json"))
+        return bundle
+
+    def get_release_bundle(self, bundle_id: str) -> ReleaseBundle | None:
+        bundle_path = self.drafts_dir / f"release_{bundle_id}.yaml"
+        if not bundle_path.exists():
+            return None
+        data = yaml.safe_load(bundle_path.read_text(encoding="utf-8"))
+        return ReleaseBundle.model_validate(data)
+
+    def list_release_bundles(self) -> list[ReleaseBundle]:
+        bundles: list[ReleaseBundle] = []
+        for path in sorted(self.drafts_dir.glob("release_*.yaml")):
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            if data:
+                bundles.append(ReleaseBundle.model_validate(data))
+        return bundles
+
+    @staticmethod
+    def is_table_blacklisted(urn: str, rules: list[BlacklistRule]) -> bool:
+        for rule in rules:
+            if rule.target_type == "table" and rule.action == "BLOCK_CONTEXT":
+                if fnmatch.fnmatch(urn.lower(), rule.target_pattern.lower()):
+                    return True
+        return False

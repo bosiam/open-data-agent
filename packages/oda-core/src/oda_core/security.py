@@ -1,0 +1,160 @@
+"""Security primitives: Fernet secret encryption, redaction, and multi-dialect SqlglotValidator."""
+
+from __future__ import annotations
+
+import fnmatch
+import os
+
+import sqlglot
+from cryptography.fernet import Fernet
+from sqlglot import exp
+
+from oda_core.models import BlacklistRule, SqlValidationResult
+
+DESTRUCTIVE_EXPRESSIONS = (
+    exp.Drop,
+    exp.Delete,
+    exp.TruncateTable,
+    exp.Update,
+    exp.Insert,
+)
+
+
+class SecretCipher:
+    """Encrypt/decrypt credentials using ODA_MASTER_KEY; never store plaintext keys in DB."""
+
+    def __init__(self, master_key: str | None = None) -> None:
+        key = master_key or os.getenv("ODA_MASTER_KEY", "")
+        if not key or key.startswith("replace-with"):
+            raise ValueError("A valid Fernet ODA_MASTER_KEY is required.")
+        self._fernet = Fernet(key.encode("utf-8"))
+
+    @staticmethod
+    def generate_master_key() -> str:
+        return Fernet.generate_key().decode("utf-8")
+
+    def encrypt(self, plaintext: str) -> str:
+        return self._fernet.encrypt(plaintext.encode("utf-8")).decode("utf-8")
+
+    def decrypt(self, ciphertext: str) -> str:
+        return self._fernet.decrypt(ciphertext.encode("utf-8")).decode("utf-8")
+
+    @staticmethod
+    def mask_secret(secret: str) -> str:
+        if len(secret) <= 6:
+            return "****"
+        return f"{secret[:3]}****{secret[-4:]}"
+
+    @staticmethod
+    def resolve_secret_ref(secret_ref: str) -> str | None:
+        if secret_ref.startswith("env://"):
+            return os.getenv(secret_ref.removeprefix("env://"))
+        raise ValueError(f"Unsupported secret_ref scheme: {secret_ref}")
+
+
+def _matches_pattern(value: str, pattern: str) -> bool:
+    return fnmatch.fnmatch(value.lower(), pattern.lower())
+
+
+class SqlglotValidator:
+    """L1 built-in multi-dialect SQL AST guardrail validator (No-Delete + Blacklist + LIMIT)."""
+
+    def transpile(self, sql: str, read_dialect: str, write_dialect: str) -> str:
+        transpiled = sqlglot.transpile(sql, read=read_dialect, write=write_dialect)
+        return transpiled[0] if transpiled else sql
+
+    def validate_safe(
+        self,
+        sql: str,
+        dialect: str = "sqlite",
+        blacklists: list[BlacklistRule] | None = None,
+        allow_ddl: bool = False,
+        default_limit: int | None = 100,
+    ) -> SqlValidationResult:
+        violations: list[str] = []
+        blacklists = blacklists or []
+
+        try:
+            parsed_list = sqlglot.parse(sql, read=dialect)
+        except Exception as exc:
+            return SqlValidationResult(
+                is_valid=False,
+                dialect=dialect,
+                violations=[f"SQL_PARSE_ERROR: {exc}"],
+            )
+
+        statements = [stmt for stmt in parsed_list if stmt is not None]
+        if not statements:
+            return SqlValidationResult(is_valid=False, dialect=dialect, violations=["EMPTY_SQL"])
+
+        referenced_tables: list[str] = []
+        referenced_columns: list[str] = []
+
+        for stmt in statements:
+            # 1. Hard No-Delete / Write guardrails
+            for node in stmt.walk():
+                if isinstance(node, exp.Drop):
+                    violations.append("NO_DELETE_VIOLATION: DROP statement is forbidden")
+                elif isinstance(node, exp.Delete):
+                    violations.append("NO_DELETE_VIOLATION: DELETE statement is forbidden")
+                elif isinstance(node, exp.TruncateTable):
+                    violations.append("NO_DELETE_VIOLATION: TRUNCATE statement is forbidden")
+                elif isinstance(node, exp.Alter):
+                    if "DROP" in node.sql(dialect=dialect).upper():
+                        violations.append("NO_DELETE_VIOLATION: ALTER ... DROP is forbidden")
+                elif not allow_ddl and isinstance(node, (exp.Create, exp.Update, exp.Insert)):
+                    stmt_type = type(node).__name__.upper()
+                    violations.append(
+                        f"READONLY_VIOLATION: {stmt_type} is not allowed in read-only mode"
+                    )
+
+            # 2. Extract table & column references
+            for tbl in stmt.find_all(exp.Table):
+                parts = [p for p in [tbl.catalog, tbl.db, tbl.name] if p]
+                full_name = ".".join(parts)
+                if full_name and full_name not in referenced_tables:
+                    referenced_tables.append(full_name)
+
+            for col in stmt.find_all(exp.Column):
+                col_full = f"{col.table}.{col.name}" if col.table else col.name
+                if col_full and col_full not in referenced_columns:
+                    referenced_columns.append(col_full)
+
+        # 3. Blacklist table & column checks
+        for rule in blacklists:
+            if rule.target_type == "table":
+                for tbl_name in referenced_tables:
+                    if _matches_pattern(tbl_name, rule.target_pattern):
+                        violations.append(
+                            f"BLACKLIST_TABLE_VIOLATION: {tbl_name} matches {rule.target_pattern}"
+                        )
+            elif rule.target_type == "column":
+                for col_name in referenced_columns:
+                    bare_col = col_name.split(".")[-1]
+                    if _matches_pattern(col_name, rule.target_pattern) or _matches_pattern(
+                        f"*.{bare_col}", rule.target_pattern
+                    ):
+                        violations.append(
+                            f"SENSITIVE_COLUMN_VIOLATION ({rule.action}): "
+                            f"{col_name} matches {rule.target_pattern}"
+                        )
+
+        normalized_sql = sql
+        if not violations and len(statements) == 1:
+            stmt = statements[0]
+            if (
+                default_limit is not None
+                and isinstance(stmt, exp.Select)
+                and stmt.args.get("limit") is None
+            ):
+                stmt = stmt.limit(default_limit)
+            normalized_sql = stmt.sql(dialect=dialect)
+
+        return SqlValidationResult(
+            is_valid=len(violations) == 0,
+            dialect=dialect,
+            normalized_sql=normalized_sql,
+            referenced_tables=referenced_tables,
+            referenced_columns=referenced_columns,
+            violations=violations,
+        )

@@ -1,0 +1,32 @@
+- metric_id: dau
+  name: DAU
+  aliases: ["日活", "日活跃用户", "daily active users"]
+  domain: traffic
+  definition: "Distinct active users per day across app and mini-program."
+  expression_sql: "SUM(dau)"
+  bound_tables: ["traffic.ads_traffic_dau_d"]
+  owner: traffic-owner
+  updated_by_source: manual
+  status: active
+
+- metric_id: sales_amt
+  name: Sales Amount
+  aliases: ["销售额", "商品销售额", "sales"]
+  domain: product
+  definition: "Total gross sales amount by category and brand."
+  expression_sql: "SUM(sales_amt)"
+  bound_tables: ["product.ads_product_sales_d"]
+  owner: product-owner
+  updated_by_source: manual
+  status: active
+
+- metric_id: valid_order
+  name: Valid Order
+  aliases: ["有效订单", "valid orders"]
+  domain: trade
+  definition: "Non-test orders excluding cancelled orders."
+  filter_sql: "is_test = 0 AND status != 'cancelled'"
+  bound_tables: ["trade.dwd_trade_orders_d"]
+  owner: trade-owner
+  updated_by_source: manual
+  status: active

@@ -1,0 +1,9 @@
+- upstream_urn: ods_raw.user_orders
+  downstream_urn: trade.dwd_trade_orders_d
+  job_name: etl_ods_to_dwd_orders_daily
+  edge_type: batch_etl
+
+- upstream_urn: trade.dwd_trade_orders_d
+  downstream_urn: product.ads_product_sales_d
+  job_name: etl_dwd_to_ads_product_sales
+  edge_type: batch_etl
