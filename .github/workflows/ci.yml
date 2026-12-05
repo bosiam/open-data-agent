@@ -14,7 +14,9 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: Install dependencies
         run: uv sync --dev
-      - name: Lint (ruff)
+      - name: Lint & Security & Complexity (ruff)
         run: uv run ruff check .
-      - name: Run L1/L2/L3 deterministic tests (0 LLM tokens)
+      - name: Static Type Check (mypy)
+        run: uv run mypy packages
+      - name: Run L1/L2/L3 deterministic tests & architecture boundaries (0 LLM tokens)
         run: uv run pytest -v

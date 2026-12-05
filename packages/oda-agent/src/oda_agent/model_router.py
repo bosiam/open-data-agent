@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass
 
 from langchain_openai import ChatOpenAI
+from pydantic import SecretStr
 
 SYSTEM_LANGUAGE_RULE = (
     "You are Open Data Agent, an enterprise data engineering & analytics assistant. "
@@ -74,7 +75,7 @@ class BuiltinLangChainRouter:
         cfg = self.resolve_config(provider=provider, model_name=model_name)
         return ChatOpenAI(
             model=cfg.model_name,
-            api_key=cfg.api_key,
+            api_key=SecretStr(cfg.api_key),
             base_url=cfg.base_url,
             temperature=temperature,
         )

@@ -18,6 +18,7 @@ from oda_core.models import (
     MetricSpec,
     ReleaseBundle,
     RolePolicy,
+    SourceRole,
     UpdatedBySource,
 )
 
@@ -75,7 +76,7 @@ class YamlFileHubRepository:
                 MergedTableCatalog(
                     urn=mirror.urn,
                     source_id=mirror.source_id,
-                    source_role=ds.source_role if ds else "olap_warehouse",
+                    source_role=ds.source_role if ds else SourceRole.OLAP_WAREHOUSE,
                     allow_direct_query=ds.allow_direct_query if ds else True,
                     engine_dialect=mirror.engine_dialect,
                     domain=ov.domain if ov else "default",
@@ -194,8 +195,9 @@ class YamlFileHubRepository:
 
     @staticmethod
     def is_table_blacklisted(urn: str, rules: list[BlacklistRule]) -> bool:
-        for rule in rules:
-            if rule.target_type == "table" and rule.action == "BLOCK_CONTEXT":
-                if fnmatch.fnmatch(urn.lower(), rule.target_pattern.lower()):
-                    return True
-        return False
+        return any(
+            rule.target_type == "table"
+            and rule.action == "BLOCK_CONTEXT"
+            and fnmatch.fnmatch(urn.lower(), rule.target_pattern.lower())
+            for rule in rules
+        )

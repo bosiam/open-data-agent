@@ -25,7 +25,7 @@ from oda_hub.yaml_repository import YamlFileHubRepository
 SEED_DIR = Path(__file__).resolve().parents[2] / "data_pool"
 
 
-@pytest.fixture()
+@pytest.fixture
 def temp_pool(tmp_path: Path) -> Path:
     dest = tmp_path / "data_pool"
     shutil.copytree(SEED_DIR, dest)

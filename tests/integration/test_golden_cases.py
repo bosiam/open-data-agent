@@ -26,7 +26,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from seed_demo_warehouse import seed_demo_warehouse  # noqa: E402
 
 
-@pytest.fixture()
+@pytest.fixture
 def env_factory(tmp_path: Path) -> dict[str, Any]:
     pool_dir = tmp_path / "data_pool"
     shutil.copytree(SEED_DIR, pool_dir)

@@ -26,6 +26,43 @@ def _ensure_demo_db(db_path: Path) -> Path:
     return db_path
 
 
+def _handle_release_command(runtime, raw: str) -> None:
+    if raw == "/releases":
+        bundles = runtime.repo.list_release_bundles()
+        if not bundles:
+            print("  (No release bundles yet)")
+        for b in bundles:
+            print(f"  - {b.bundle_id} | status={b.status.value} | applicant={b.applicant_id}")
+        return
+
+    parts = raw.split(maxsplit=3)
+    action = "approve" if parts[0] == "/approve" else "reject"
+    if len(parts) < 3:
+        print("Usage: /approve <bundle_id> <admin_id> [comment]")
+        return
+    bundle_id, approver_id = parts[1], parts[2]
+    comment = parts[3] if len(parts) > 3 else ""
+    try:
+        updated = runtime.hub_client.decide_release(
+            bundle_id,
+            ReleaseDecision(
+                approver_id=approver_id,
+                approver_role=UserRole.ADMIN,
+                decision=action,
+                comment=comment,
+            ),
+        )
+        resumed = runtime.agent.graph.invoke(
+            Command(resume={"decision": action, "approver_id": approver_id, "comment": comment}),
+            config={"configurable": {"thread_id": updated.thread_id}},
+        )
+        print(f"Agent> {resumed.get('final_answer', 'Resumed.')}")
+    except PermissionDeniedError as exc:
+        print(f"[403 {exc.code}] {exc}")
+    except Exception as exc:
+        print(f"[Error] {exc}")
+
+
 def run_interactive_chat(provider: str | None = None, user_id: str = "u_alice") -> None:
     load_dotenv_file(ROOT / ".env")
     demo_db = _ensure_demo_db(ROOT / "demo_warehouse.db")
@@ -55,43 +92,8 @@ def run_interactive_chat(provider: str | None = None, user_id: str = "u_alice") 
             print("Bye!")
             break
 
-        if raw == "/releases":
-            bundles = runtime.repo.list_release_bundles()
-            if not bundles:
-                print("  (No release bundles yet)")
-            for b in bundles:
-                print(f"  - {b.bundle_id} | status={b.status.value} | applicant={b.applicant_id}")
-            continue
-
-        if raw.startswith("/approve ") or raw.startswith("/reject "):
-            parts = raw.split(maxsplit=3)
-            action = "approve" if parts[0] == "/approve" else "reject"
-            if len(parts) < 3:
-                print("Usage: /approve <bundle_id> <admin_id> [comment]")
-                continue
-            bundle_id, approver_id = parts[1], parts[2]
-            comment = parts[3] if len(parts) > 3 else ""
-            try:
-                updated = runtime.hub_client.decide_release(
-                    bundle_id,
-                    ReleaseDecision(
-                        approver_id=approver_id,
-                        approver_role=UserRole.ADMIN,
-                        decision=action,
-                        comment=comment,
-                    ),
-                )
-                resumed = runtime.agent.graph.invoke(
-                    Command(
-                        resume={"decision": action, "approver_id": approver_id, "comment": comment}
-                    ),
-                    config={"configurable": {"thread_id": updated.thread_id}},
-                )
-                print(f"Agent> {resumed.get('final_answer', 'Resumed.')}")
-            except PermissionDeniedError as exc:
-                print(f"[403 {exc.code}] {exc}")
-            except Exception as exc:
-                print(f"[Error] {exc}")
+        if raw == "/releases" or raw.startswith(("/approve ", "/reject ")):
+            _handle_release_command(runtime, raw)
             continue
 
         thread_id = f"t_{uuid.uuid4().hex[:8]}"

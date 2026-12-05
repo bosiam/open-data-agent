@@ -496,7 +496,7 @@ class OpenDataAgentGraph:
                     m["filter_sql"] for m in metrics if m["metric_id"] == "valid_order"
                 )
                 sql = (
-                    "SELECT order_id, dt, region, pay_amount FROM dwd_trade_orders_d "
+                    "SELECT order_id, dt, region, pay_amount FROM dwd_trade_orders_d "  # noqa: S608
                     f"WHERE {filter_sql} AND region = '{region}' AND pay_amount > 5000"
                 )
             else:

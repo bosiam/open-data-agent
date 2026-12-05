@@ -21,7 +21,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from seed_demo_warehouse import seed_demo_warehouse  # noqa: E402
 
 
-def main() -> int:
+def main() -> int:  # noqa: C901
     load_dotenv_file(ROOT / ".env")
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -192,6 +192,7 @@ def main() -> int:
                 config=cfg,
             )
             bundle_id = paused["__interrupt__"][0].value["bundle_id"]
+            sod_code = ""
             try:
                 rt.hub_client.decide_release(
                     bundle_id,
@@ -199,9 +200,9 @@ def main() -> int:
                         approver_id="u_alice", approver_role=UserRole.ADMIN, decision="approve"
                     ),
                 )
-                raise AssertionError("SoD should have blocked Alice")
             except PermissionDeniedError as exc:
-                assert exc.code == "SOD_VIOLATION"
+                sod_code = exc.code
+            assert sod_code == "SOD_VIOLATION", f"Expected SOD_VIOLATION, got {sod_code}"
 
             rt.hub_client.decide_release(
                 bundle_id,

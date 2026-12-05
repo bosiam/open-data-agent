@@ -1,0 +1,37 @@
+# AGENTS.md — Open Data Agent Harness Map
+
+> Keep this file **under 100 lines** (a map, not an encyclopedia). Push enforceable rules down into APIs, linters (`pyproject.toml`), and AST tests (`tests/unit/test_architecture_boundaries.py`).
+
+## 1. Repository Map
+- `packages/oda-core/` — Shared Pydantic models, SPI `Protocol`s, `SecretCipher`, `SqlglotValidator`. Zero vendor/framework imports.
+- `packages/oda-hub/` — Control & Context Hub (`YamlFileHubRepository`, `InProcessHubClient`, FastAPI `app.py`).
+- `packages/oda-agent/` — LangGraph `StateGraph`, SQLite runtime store/checkpointer, `BuiltinLangChainRouter`. **NEVER import `oda_hub`.**
+- `packages/oda-adapters/` — Concrete SPI adapters (`SqliteQueryAdapter`, mocks, tracing).
+- `docs/` — Modular design specs (`docs/README.md`, `docs/specs/mvp-v0.1-golden-cases.md`).
+- `docs/engineering/harness-changelog.md` — Append-only log of implementation lessons & workflow upgrades.
+- `features.json` — Structured slice tracker (`todo | passing`). Work on **one slice at a time**.
+
+## 2. Mandatory Commands (Must Pass Before Delivery)
+```bash
+uv run ruff check .                          # Lint + Security(S) + Complexity(C901<=12)
+uv run mypy packages                         # Static type check
+uv run pytest -v                             # L1 Unit + Architecture AST + L2 Contract + L3 Integration
+uv run python tests/evals/run_live_eval.py   # L4 Live LLM eval (run on agent/prompt/LLM changes)
+```
+
+## 3. Non-Negotiable Guardrails
+1. **Package Isolation**: `oda-agent` never imports `oda_hub`; `oda-core` never imports vendor/web/graph SDKs.
+2. **No Physical Delete**: Never add `@app.delete` routes or allow `DROP/DELETE/TRUNCATE` in read-only SQL.
+3. **Zero Secrets in Repo**: Never commit `.env`, API keys, or DB passwords.
+4. **2-Strike Reset Rule**: If fixing the same bug fails twice in a row, stop piling patches—`git reset --hard` to the last green commit, diagnose root cause, and retry cleanly.
+5. **Compound the Harness**: Every repeat bug or pitfall must be pushed down the verification pyramid (API → Lint/AST → Test) and logged in `docs/engineering/harness-changelog.md`.
+
+## 4. Zero-Manual-Code-Review Delivery Loop
+1. **Slice & Contract**: Propose 1 vertical slice + 3–5 executable assertions (including >=1 negative safety assertion) for human sign-off.
+2. **Red-First TDD**: Write failing tests first.
+3. **Expand Test Scope by Change Type**:
+   - New SPI adapter → add to L2 `tests/contract/`.
+   - New security/dialect/policy rule → add L1 unit + L3 negative `GC-XX` + L4 live check.
+   - New feature/node/API → add L1 + L2 (if new Port) + L3 `GC-XX` (update `docs/specs/`) + L4 live eval case.
+4. **Independent Verification**: Run all mandatory commands + have a read-only Reviewer audit `git diff` (check no hardcoded test gaming, no weakened assertions, test scope expanded).
+5. **Deliver Proof Bundle**: Report only: (a) slice goal, (b) test scope delta, (c) all gate results, (d) Reviewer verdict, (e) live run output/GIF, and (f) `harness-changelog.md` + `features.json` updates. Commit message must explain **Why**, not just **What**.

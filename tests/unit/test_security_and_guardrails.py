@@ -18,7 +18,7 @@ def test_secret_cipher_roundtrip_and_mask() -> None:
 
 
 def test_secret_cipher_rejects_placeholder_key() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="ODA_MASTER_KEY"):
         SecretCipher(master_key="replace-with-generated-fernet-master-key")
 
 

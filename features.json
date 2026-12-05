@@ -1,0 +1,58 @@
+{
+  "version": "0.1.0",
+  "slices": [
+    {
+      "id": "M0-01",
+      "title": "4-package Modular Monolith, SPI Protocols, SecretCipher & SqlglotValidator",
+      "status": "passing",
+      "tests": [
+        "tests/unit/test_security_and_guardrails.py",
+        "tests/unit/test_architecture_boundaries.py"
+      ]
+    },
+    {
+      "id": "M0-02",
+      "title": "YamlFileHubRepository dual-table isolation, intent recall, SoD & demo SQLite seeder",
+      "status": "passing",
+      "tests": [
+        "tests/contract/test_hub_repository_contract.py",
+        "tests/contract/test_adapters_contract.py"
+      ]
+    },
+    {
+      "id": "M1-01",
+      "title": "LangGraph 6-stage StateGraph, SQLite runtime persistence & 12 Golden Cases",
+      "status": "passing",
+      "tests": [
+        "tests/integration/test_golden_cases.py"
+      ]
+    },
+    {
+      "id": "M1-02",
+      "title": "FastAPI Chat/Approval Gateway, Interactive CLI & Live Gemini L4 Eval (8/8)",
+      "status": "passing",
+      "tests": [
+        "tests/integration/test_fastapi_gateway.py",
+        "tests/evals/run_live_eval.py"
+      ]
+    },
+    {
+      "id": "M2-01",
+      "title": "Excel/CSV tabular upload auto-ingest into DuckDB/SQLite & Catalog mirror",
+      "status": "todo",
+      "tests": []
+    },
+    {
+      "id": "M2-02",
+      "title": "SqlAlchemyHubRepository (SQLite/Postgres) passing identical L2 HubRepository contract",
+      "status": "todo",
+      "tests": []
+    },
+    {
+      "id": "M3-01",
+      "title": "Production IngestionPort adapter (MySQL -> ClickHouse/Hive) & parallel anomaly subgraph",
+      "status": "todo",
+      "tests": []
+    }
+  ]
+}

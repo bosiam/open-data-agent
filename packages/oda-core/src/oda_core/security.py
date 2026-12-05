@@ -63,64 +63,47 @@ class SqlglotValidator:
         transpiled = sqlglot.transpile(sql, read=read_dialect, write=write_dialect)
         return transpiled[0] if transpiled else sql
 
-    def validate_safe(
+    def _check_statement_safety(
         self,
-        sql: str,
-        dialect: str = "sqlite",
-        blacklists: list[BlacklistRule] | None = None,
-        allow_ddl: bool = False,
-        default_limit: int | None = 100,
-    ) -> SqlValidationResult:
-        violations: list[str] = []
-        blacklists = blacklists or []
+        stmt: exp.Expr,
+        dialect: str,
+        allow_ddl: bool,
+        violations: list[str],
+        referenced_tables: list[str],
+        referenced_columns: list[str],
+    ) -> None:
+        for node in stmt.walk():
+            if isinstance(node, exp.Drop):
+                violations.append("NO_DELETE_VIOLATION: DROP statement is forbidden")
+            elif isinstance(node, exp.Delete):
+                violations.append("NO_DELETE_VIOLATION: DELETE statement is forbidden")
+            elif isinstance(node, exp.TruncateTable):
+                violations.append("NO_DELETE_VIOLATION: TRUNCATE statement is forbidden")
+            elif isinstance(node, exp.Alter) and "DROP" in node.sql(dialect=dialect).upper():
+                violations.append("NO_DELETE_VIOLATION: ALTER ... DROP is forbidden")
+            elif not allow_ddl and isinstance(node, (exp.Create, exp.Update, exp.Insert)):
+                stmt_type = type(node).__name__.upper()
+                violations.append(
+                    f"READONLY_VIOLATION: {stmt_type} is not allowed in read-only mode"
+                )
 
-        try:
-            parsed_list = sqlglot.parse(sql, read=dialect)
-        except Exception as exc:
-            return SqlValidationResult(
-                is_valid=False,
-                dialect=dialect,
-                violations=[f"SQL_PARSE_ERROR: {exc}"],
-            )
+        for tbl in stmt.find_all(exp.Table):
+            full_name = ".".join(p for p in (tbl.catalog, tbl.db, tbl.name) if p)
+            if full_name and full_name not in referenced_tables:
+                referenced_tables.append(full_name)
 
-        statements = [stmt for stmt in parsed_list if stmt is not None]
-        if not statements:
-            return SqlValidationResult(is_valid=False, dialect=dialect, violations=["EMPTY_SQL"])
+        for col in stmt.find_all(exp.Column):
+            col_full = f"{col.table}.{col.name}" if col.table else col.name
+            if col_full and col_full not in referenced_columns:
+                referenced_columns.append(col_full)
 
-        referenced_tables: list[str] = []
-        referenced_columns: list[str] = []
-
-        for stmt in statements:
-            # 1. Hard No-Delete / Write guardrails
-            for node in stmt.walk():
-                if isinstance(node, exp.Drop):
-                    violations.append("NO_DELETE_VIOLATION: DROP statement is forbidden")
-                elif isinstance(node, exp.Delete):
-                    violations.append("NO_DELETE_VIOLATION: DELETE statement is forbidden")
-                elif isinstance(node, exp.TruncateTable):
-                    violations.append("NO_DELETE_VIOLATION: TRUNCATE statement is forbidden")
-                elif isinstance(node, exp.Alter):
-                    if "DROP" in node.sql(dialect=dialect).upper():
-                        violations.append("NO_DELETE_VIOLATION: ALTER ... DROP is forbidden")
-                elif not allow_ddl and isinstance(node, (exp.Create, exp.Update, exp.Insert)):
-                    stmt_type = type(node).__name__.upper()
-                    violations.append(
-                        f"READONLY_VIOLATION: {stmt_type} is not allowed in read-only mode"
-                    )
-
-            # 2. Extract table & column references
-            for tbl in stmt.find_all(exp.Table):
-                parts = [p for p in [tbl.catalog, tbl.db, tbl.name] if p]
-                full_name = ".".join(parts)
-                if full_name and full_name not in referenced_tables:
-                    referenced_tables.append(full_name)
-
-            for col in stmt.find_all(exp.Column):
-                col_full = f"{col.table}.{col.name}" if col.table else col.name
-                if col_full and col_full not in referenced_columns:
-                    referenced_columns.append(col_full)
-
-        # 3. Blacklist table & column checks
+    @staticmethod
+    def _check_blacklists(
+        blacklists: list[BlacklistRule],
+        referenced_tables: list[str],
+        referenced_columns: list[str],
+        violations: list[str],
+    ) -> None:
         for rule in blacklists:
             if rule.target_type == "table":
                 for tbl_name in referenced_tables:
@@ -138,6 +121,35 @@ class SqlglotValidator:
                             f"SENSITIVE_COLUMN_VIOLATION ({rule.action}): "
                             f"{col_name} matches {rule.target_pattern}"
                         )
+
+    def validate_safe(
+        self,
+        sql: str,
+        dialect: str = "sqlite",
+        blacklists: list[BlacklistRule] | None = None,
+        allow_ddl: bool = False,
+        default_limit: int | None = 100,
+    ) -> SqlValidationResult:
+        violations: list[str] = []
+        try:
+            parsed_list = sqlglot.parse(sql, read=dialect)
+        except Exception as exc:
+            return SqlValidationResult(
+                is_valid=False, dialect=dialect, violations=[f"SQL_PARSE_ERROR: {exc}"]
+            )
+
+        statements = [stmt for stmt in parsed_list if stmt is not None]
+        if not statements:
+            return SqlValidationResult(is_valid=False, dialect=dialect, violations=["EMPTY_SQL"])
+
+        referenced_tables: list[str] = []
+        referenced_columns: list[str] = []
+        for stmt in statements:
+            self._check_statement_safety(
+                stmt, dialect, allow_ddl, violations, referenced_tables, referenced_columns
+            )
+
+        self._check_blacklists(blacklists or [], referenced_tables, referenced_columns, violations)
 
         normalized_sql = sql
         if not violations and len(statements) == 1:
