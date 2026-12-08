@@ -181,9 +181,17 @@ def draft_metric_spec_fields(
         if ("金额" in feedback or "GMV" in feedback or "amount" in feedback.lower())
         else f"COUNT(DISTINCT {measure}) / NULLIF(COUNT(*), 0)"
     )
+    aliases: list[str] = []
+    for match in re.findall(r"[\u4e00-\u9fff]{2}率", canonical_query):
+        if match not in aliases:
+            aliases.append(match)
+    for match in re.findall(r"[a-zA-Z_]+_rate", canonical_query, flags=re.IGNORECASE):
+        if match not in aliases:
+            aliases.append(match)
     return {
         "metric_id": metric_id,
-        "name": metric_id,
+        "name": aliases[0] if aliases else metric_id,
+        "aliases": aliases,
         "domain": domain,
         "definition": f"Draft metric for: {canonical_query}",
         "expression_sql": expr,

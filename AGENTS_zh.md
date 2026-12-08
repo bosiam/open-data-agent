@@ -28,6 +28,8 @@ uv run python tests/evals/run_live_eval.py   # L4 真实模型评测（改动 Ag
 4. **2 次失败熔断法则**：同一 Bug 连续修复 2 次仍未通过，立即停止堆补丁——`git reset --hard` 回滚至上一个绿灯提交，定位根因后干净重来。
 5. **Harness 复利沉淀**：每次踩坑或重复错误必须下沉到更低一层的机器约束（API → Lint/AST → 测试），并记录至 `docs/engineering/harness-changelog.md`。
 6. **跨文档与中英文自动同步**：修改任意文档后，必同步巡检所有兄弟文档一致性，并**自动同步中英文配对文档**（`AGENTS.md` ↔ `AGENTS_zh.md`、`README.md` ↔ `README_en.md`）。
+7. **生产→消费→副作用闭环与五端巡检**：凡新增 `AgentState` 字段、召回元数据或 `interrupt` 类型，测试必须同时断言三端（上游写入、下游节点/`SpyChatModel` Prompt 消费、下一轮持久化副作用），并同步巡检五端消费者（`graph.py`、`prompts/*.md`、`app.py`、`oda_cli.py`、`docs/03` 实现状态表）。
+8. **本地 Review 先行（禁止自动 push）**：所有代码与文档修改在跑完门禁后仅保留在本地，等人工 review 确认后再执行 `git commit / push`。
 
 ## 4. 免人工看代码 · 5 步自治交付循环
 1. **切片与验收契约**：提出 1 个垂直切片 + 3~5 条可执行验收断言（含至少 1 条负向安全断言），由人类拍板（1 分钟）。

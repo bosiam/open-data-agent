@@ -43,7 +43,7 @@ cd open-data-agent
 cp .env.example .env
 # 填入 GEMINI_API_KEY（默认 gemini-3.5-flash-lite）/ OPENAI_API_KEY / DASHSCOPE_API_KEY 或本地 OLLAMA_BASE_URL
 
-# 1. 运行 L1/L2/L3 零 Token 确定性测试套件（共 42 项）
+# 1. 运行 L1/L2/L3 零 Token 确定性测试套件（共 60 项）
 uv sync --dev
 uv run pytest -v
 
@@ -67,9 +67,9 @@ uv run python tests/evals/run_live_eval.py
 
 | 测试层级 | 覆盖范围 | 验证结果 |
 |---|---|---|
-| **L1 单元测试** | Fernet 加密脱敏、No-Delete SQL AST、黑名单、MySQL→ClickHouse DDL 映射、AST 架构边界校验 | ✅ **9/9 PASSED**（0 Token） |
-| **L2 SPI 契约** | `YamlFileHubRepository` 双表防覆盖、`drift_warning`、禁删、SoD、`SkillRegistryPort`、`OdaMcpServer` | ✅ **9/9 PASSED**（0 Token） |
-| **L3 图与网关集成** | 全部 **12 个黄金验收用例（`GC-01`–`GC-12`）** + MySQL→CK 接入 + `sql_only` + 分阶段域审批 Loop + 免 BI 内嵌图表 + FastAPI 网关 | ✅ **24/24 PASSED**（0 Token） |
+| **L1 单元测试** | Fernet 加密脱敏、No-Delete SQL AST、黑名单、MySQL→ClickHouse DDL 映射、多档模型路由、Prompt 模板与反硬编码 AST 门禁 | ✅ **12/12 PASSED**（0 Token） |
+| **L2 SPI 契约** | `YamlFileHubRepository` 双表防覆盖、`drift_warning`、禁删、SoD、`HybridRrfRetriever`（向量+BM25 RRF）、`SkillRegistryPort`、`OdaMcpServer` | ✅ **12/12 PASSED**（0 Token） |
+| **L3 图与网关集成** | 全部 **12 个黄金验收用例（`GC-01`–`GC-12`）** + MySQL→CK 接入 + Spark/Flink/Hive `sql_only` + 分阶段域审批 Loop + 免 BI 内嵌图表 + Prompt 注入闭环 + FastAPI 网关 | ✅ **36/36 PASSED**（0 Token） |
 | **量化评测集（Eval）** | `Context Recall@K` (100%, 0 泄漏)、SQL/路由准确率 (100%)、护栏拦截率 (100%)、Skill 路由准确率 (100%) + Badcase 归因（[eval-report.md](docs/engineering/eval-report.md)） | ✅ **15/15 PASSED**（0 Token） |
 | **L4 真实模型评测** | 真实 **`gemini-3.5-flash-lite`**：中英文口语查数、明细含指标过滤、开放式多轮追问、安全与 SoD 审批 | ✅ **8/8 PASSED** |
 

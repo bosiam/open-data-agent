@@ -63,7 +63,12 @@ def _handle_release_command(runtime, raw: str) -> None:
         print(f"[Error] {exc}")
 
 
-def run_interactive_chat(provider: str | None = None, user_id: str = "u_alice") -> None:
+def run_interactive_chat(
+    provider: str | None = None,
+    user_id: str = "u_alice",
+    approval_mode: str = "bundled",
+    sql_only: bool = False,
+) -> None:
     load_dotenv_file(ROOT / ".env")
     demo_db = _ensure_demo_db(ROOT / "demo_warehouse.db")
     runtime = build_runtime(
@@ -104,27 +109,44 @@ def run_interactive_chat(provider: str | None = None, user_id: str = "u_alice") 
                 "thread_id": thread_id,
                 "user_id": user_id,
                 "user_role": UserRole.USER.value,
+                "approval_mode": approval_mode,
+                "sql_only": sql_only,
                 "raw_query": raw,
             },
             config=cfg,
         )
 
-        # Handle inline sync clarify loop
+        # Handle inline sync interrupts (clarify / bind_datasource) and async release_gate
         while "__interrupt__" in out and out["__interrupt__"]:
             payload = out["__interrupt__"][0].value
-            if payload.get("type") == "clarify":
+            itype = payload.get("type")
+            if itype == "clarify":
                 print(f"Agent (Clarify)> {payload['question']}")
                 ans = input("Clarify> ").strip()
                 out = runtime.agent.graph.invoke(Command(resume=ans), config=cfg)
+            elif itype == "bind_datasource":
+                print(f"Agent (Bind DataSource)> {payload['question']}")
+                ans = input("secret_ref (e.g. env://...)> ").strip()
+                out = runtime.agent.graph.invoke(Command(resume=ans), config=cfg)
             else:
+                bid = payload.get("bundle_id", "unknown")
+                stage = payload.get("stage", "")
+                owner = payload.get("approver_domain", "admin_owner")
                 print(
-                    f"Agent (Release Gate)> Pending approval: bundle_id={payload['bundle_id']}\n"
-                    f"  Run: /approve {payload['bundle_id']} u_bob"
+                    f"Agent (Release Gate)> Pending approval: bundle_id={bid} "
+                    f"stage={stage or 'bundled'} owner={owner}\n"
+                    f"  Run: /approve {bid} u_bob   (or /reject {bid} u_bob <comment>)"
                 )
                 break
         else:
             if out.get("draft_sql"):
                 print(f"  [SQL] {out['draft_sql']}")
+            if out.get("chart_spec"):
+                cs = out["chart_spec"]
+                print(
+                    f"  [Inline Chart] library={cs.get('library')} type={cs.get('chart_type')} "
+                    f"x={cs.get('x_field')} y={cs.get('y_field')}"
+                )
             qres = out.get("query_result", {})
             for row in qres.get("rows", [])[:10]:
                 print(f"  {row}")
@@ -158,6 +180,8 @@ def main() -> None:
     p_chat = sub.add_parser("chat", help="Start interactive terminal chat")
     p_chat.add_argument("--provider", default=None, help="gemini | openai | dashscope | deepseek")
     p_chat.add_argument("--user", default="u_alice", help="Applicant user_id")
+    p_chat.add_argument("--approval-mode", default="bundled", choices=["bundled", "staged"])
+    p_chat.add_argument("--sql-only", action="store_true", help="Return validated SQL only")
 
     p_serve = sub.add_parser("serve", help="Start FastAPI Gateway with Swagger UI")
     p_serve.add_argument("--host", default="127.0.0.1")
@@ -166,7 +190,12 @@ def main() -> None:
 
     args = parser.parse_args()
     if args.command == "chat":
-        run_interactive_chat(provider=args.provider, user_id=args.user)
+        run_interactive_chat(
+            provider=args.provider,
+            user_id=args.user,
+            approval_mode=args.approval_mode,
+            sql_only=args.sql_only,
+        )
     elif args.command == "serve":
         run_server(host=args.host, port=args.port, provider=args.provider)
 

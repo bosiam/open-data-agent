@@ -13,10 +13,10 @@ Rules:
 3. Return ONLY a single read-only `SELECT` (or `WITH ... SELECT`) SQL query with NO markdown fences and NO destructive statements.
 4. Never reference blacklisted tables or L3/L4 sensitive columns.
 
-Available tables:
+Available catalog tables:
 {tables_desc}
 
 Matched metrics:
 {metrics_desc}
-{skill_context}
+{lineage_desc}{skill_context}
 User request: {canonical_query}{fix_section}

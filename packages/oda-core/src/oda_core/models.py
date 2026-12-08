@@ -67,8 +67,7 @@ class DataSource(BaseModel):
     connection_config: dict[str, Any] = Field(default_factory=dict)
     encrypted_credentials: str | None = None
     secret_ref: str | None = None
-    allow_direct_query: bool = False
-    allow_ingestion_source: bool = True
+    allow_direct_query: bool = True
     status: AssetStatus = AssetStatus.ACTIVE
 
 
@@ -145,6 +144,9 @@ class LineageEdge(BaseModel):
     downstream_urn: str
     job_name: str = ""
     edge_type: str = "batch_etl"
+    job_id: str = ""
+    schedule_cron: str = ""
+    status: str = ""
 
 
 class JobSpec(BaseModel):

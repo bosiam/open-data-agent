@@ -24,7 +24,8 @@
 | **BI 可视化** | `BIPort` | `sync_dataset()`、`create_draft_dashboard()`、`publish_dashboard()` | `MockBIAdapter` / `SupersetBIAdapter` | Metabase / Lightdash / Grafana / 自研 BI |
 | **执行沙箱** | `SandboxPort` | `run_readonly_sql()`、`run_python()` | `ReadonlyQuerySandbox` + `DockerPythonSandbox` | K8s Ephemeral Pod / gVisor / DuckDB |
 | **模型路由** | `ModelRouterPort` | `get_chat_model(node)`、`embed()`、`rerank()`、`probe()` | `BuiltinLangChainRouter` / `LiteLLMAdapter` | vLLM Direct / 企业 AI Gateway |
-| **领域技能包** | `SkillRegistryPort` | `list_skill_summaries()`、`load_skill(skill_id)` | `LocalFilesystemSkillAdapter` | Git / S3 远程 Skill 仓库 |
+| **向量与混合检索** | `EmbeddingPort` + `VectorIndexPort` | `embed(texts)`、`upsert(doc_id, text, vector)`、`search(query_vector, top_k, allowed_ids)` | `HashEmbeddingAdapter` + `InMemoryVectorIndex` + `HybridRrfRetriever`（BM25+向量 RRF） | `PgVectorIndexAdapter` / Qdrant / Milvus / OpenAI·BGE Embedding |
+| **领域技能包** | `SkillRegistryPort` | `list_skill_summaries()`、`match_skills(query)`、`load_skill(skill_id)` | `LocalFilesystemSkillAdapter` | Git / S3 远程 Skill 仓库 |
 | **审批与通知** | `ApprovalPort` + `NotificationPort` | `create_approval(bundle)`、`send_card(target, payload)` | `BuiltinWorkbenchApproval` + `WebhookNotifier` | 外部审批 API / Jira / 飞书 / 企微 / Slack |
 | **存储与锁** | `CheckpointStore` / `MemoryStore` / `LockPort` | LangGraph `BaseCheckpointSaver`、`BaseStore`、`acquire(key, ttl)` | MVP SQLite+InMemory / 生产 Postgres+Redis | Qdrant / OpenSearch / Etcd |
 | **可观测追踪** | `TracingPort`（OTel 标准） | 标准 OTel Span 导出与 Trace URL 解析 | `OTelLangfuseAdapter` | Arize Phoenix / Jaeger / Grafana Tempo |

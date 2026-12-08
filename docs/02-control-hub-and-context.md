@@ -29,7 +29,7 @@
 
 | `source_role` 类型 | 典型实例 | 默认访问策略与风控 |
 |---|---|---|
-| **`oltp_business`**（业务库） | 业务 MySQL / PostgreSQL | **`allow_direct_query = false`（默认禁止 Agent 直查）**，防止重聚合打垮线上主库；默认仅用于 **Schema 嗅探** 与 **数据接入源（`allow_ingestion_source = true`，优先连只读从库）** |
+| **`oltp_business`**（业务库） | 业务 MySQL / PostgreSQL | 默认可嗅探与接入；`allow_direct_query` 默认 `true`（默认按只读从库放通），若为线上主库可设为 `false` 禁止 Agent 直查聚合 |
 | **`olap_warehouse`**（数据仓库） | ClickHouse / Hive / Trino / StarRocks / Spark | **`allow_direct_query = true`**，作为即席查询、BI 看板、批流加工与数据接入的主目标库 |
 | **`uploaded_file`**（上传表格） | 业务用户上传的 Excel / CSV | 上传后自动解析 Sheet、推断类型并落表至本地分析引擎（DuckDB/SQLite）或数仓临时 Schema（生成 `urn = upload.<user_id>.<table>`），自动写入 `catalog_physical_mirrors` 并抽前 3 行样例；默认私有带 TTL 软归档，支持一键转为团队共享维表。**严禁将原始 Excel 全量行直接塞入 LLM Prompt** |
 
@@ -62,7 +62,7 @@
 
 | 演进等级 | 适用阶段与规模 | 检索实现 (`ContextRetriever`) | 索引同步 (`IndexSyncHook`) | 外部依赖 |
 |---|---|---|---|---|
-| **Level 0（默认）** | MVP v0.1（< 200 张表） | 结构化精确匹配 + BM25 关键词 + 业务别名/同义词 | `NoopIndexer`（零索引维护） | **无向量库、无 Embedding 模型** |
+| **Level 0（当前默认）** | MVP / 单机（< 200 张表） | 精确表名优先 + **内存向量（`InMemoryVectorIndex` + `HashEmbeddingAdapter`）+ Okapi BM25 → RRF 融合排序** | 内存增量同步（强制 `allowed_ids` 白名单前置过滤） | **零外部向量库依赖**，通过 `EmbeddingPort`/`VectorIndexPort` SPI 可随时热替换 |
 | **Level 1** | v0.2 成长版（200 ~ 5,000 表） | Postgres `pgvector` + BM25 → RRF 融合排序 | `PgVectorIndexer`（增改表/指标时异步更新） | 复用 Postgres，不引入新中间件 |
 | **Level 2** | v0.3+ 企业版（5,000+ 表 / 多模态文档） | 独立向量库（Qdrant/Milvus）+ ES/OpenSearch + Rerank 模型 | 独立异步索引流水线 | 按需启用独立检索集群 |
 
@@ -79,8 +79,8 @@
   ├── catalog_mirrors.yaml     # 物理表结构镜像与 engine_dialect（Pull 同步或手工维护）
   ├── catalog_overlays.yaml    # 人工维护的 domain / 业务注释 / 敏感分级
   ├── metrics.yaml             # 已生效指标口径、Join 关系与枚举字典
-  ├── jobs.yaml                # 存量/已上线离线·实时·同步任务静态目录（不含瞬变运行态）
-  ├── lineage.yaml             # 血缘关系（Pull 采集 / 静态解析 / 外部上报）
+  ├── jobs.yaml                # 存量/已上线离线·实时·同步任务静态目录（作业血缘单一事实源，不含瞬变运行态）
+  ├── lineage.yaml             # 非作业血缘边（View / BI / OpenLineage 外部上报）；读时与 jobs.yaml 投影合一注入 Prompt
   ├── blacklists.yaml          # 上下文黑名单与敏感字段策略
   ├── roles.yaml               # 双角色 RBAC 工具白名单与 SoD 开关
   └── drafts/                  # Agent 回流的草稿与 ReleaseBundle（每单独立文件，天然防覆盖人工文件）
@@ -111,7 +111,7 @@
 2. **密钥安全存储（双模式，严禁明文落库）**：
    - **模式 A · 后台 Web 加密落库（默认易用）**：管理员在后台表单输入 API Key，后端使用 **`Fernet` / `AES-256-GCM` 加密**存入 `encrypted_api_key`，主加密密钥 `ODA_MASTER_KEY` 仅从环境变量注入（绝不落库），所有列表/详情接口脱敏返回 `sk-****1234`；
    - **模式 B · 外部引用（企业高敏推荐）**：支持填写 `secret_ref`（`env://DASHSCOPE_API_KEY`、`vault://...`）。
-3. **节点级分级路由（`MODEL_ROUTE_POLICY`）**：按节点成本与复杂度分档——`tier_fast`（`intake` / `clarify` / `archive_memory`）、`tier_reasoning`（`semantic_match` / `draft_pipeline` / 诊断）、`tier_embedding` & `tier_rerank`。
+3. **节点级分级路由（`MODEL_ROUTE_POLICY`）**：按节点成本与复杂度分档——`tier_fast`（`intake` 轻量意图 / `query_enhance` / `complexity_check` 边界判定 / `archive_memory` 可选摘要）、`tier_sql`（`compile_or_draft` 多方言 SQL/DDL 生成与报错修复）、`tier_reasoning`（复杂 ETL 规划 / 异动诊断 / 结果总结）、`tier_embedding` & `tier_rerank`（Level 1/2 检索按需启用）。
 4. **韧性与配额治理（v0.2+ 渐进启用）**：`primary → fallback_model_ids` 连续 429/5xx 自动熔断切流；按节点或全局配置 RPM/TPM 限流与月度预算；支持 Prompt 版本灰度。
 
 ---

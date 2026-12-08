@@ -5,7 +5,6 @@
   connection_config:
     db_path: ./demo_warehouse.db
   allow_direct_query: true
-  allow_ingestion_source: false
   status: active
 
 - source_id: dw_clickhouse_prod
@@ -17,7 +16,6 @@
     port: 8123
   secret_ref: env://CLICKHOUSE_PASSWORD
   allow_direct_query: true
-  allow_ingestion_source: false
   status: active
 
 - source_id: biz_mysql_prod
@@ -29,5 +27,4 @@
     port: 3306
   secret_ref: env://BIZ_MYSQL_PASSWORD
   allow_direct_query: false
-  allow_ingestion_source: true
   status: active

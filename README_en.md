@@ -43,7 +43,7 @@ cd open-data-agent
 cp .env.example .env
 # Fill in GEMINI_API_KEY (default: gemini-3.5-flash-lite), OPENAI_API_KEY, DASHSCOPE_API_KEY, or OLLAMA_BASE_URL
 
-# 1. Run deterministic L1/L2/L3 test suite (42 tests, 0 LLM tokens)
+# 1. Run deterministic L1/L2/L3 test suite (60 tests, 0 LLM tokens)
 uv sync --dev
 uv run pytest -v
 
@@ -67,9 +67,9 @@ uv run python tests/evals/run_live_eval.py
 
 | Test Layer | Scope | Result |
 |---|---|---|
-| **L1 Unit** | Fernet encryption & masking, No-Delete SQL AST, Blacklist, MySQL→ClickHouse DDL mapping, AST architecture boundaries | ✅ **9/9 PASSED** (0 tokens) |
-| **L2 SPI Contract** | `YamlFileHubRepository` dual-table isolation & `drift_warning`, No-Delete, SoD, `SkillRegistryPort`, `OdaMcpServer` | ✅ **9/9 PASSED** (0 tokens) |
-| **L3 Graph & API** | All **12 Golden Cases (`GC-01`–`GC-12`)** + MySQL→CK ingestion + `sql_only` + staged domain-owner loop + inline ECharts + FastAPI Gateway | ✅ **24/24 PASSED** (0 tokens) |
+| **L1 Unit** | Fernet encryption & masking, No-Delete SQL AST, Blacklist, MySQL→CK DDL, per-tier model routing, prompt templates & anti-hardcoding AST gate | ✅ **12/12 PASSED** (0 tokens) |
+| **L2 SPI Contract** | `YamlFileHubRepository` dual-table isolation & `drift_warning`, No-Delete, SoD, `HybridRrfRetriever` (Vector+BM25 RRF), `SkillRegistryPort`, `OdaMcpServer` | ✅ **12/12 PASSED** (0 tokens) |
+| **L3 Graph & API** | All **12 Golden Cases (`GC-01`–`GC-12`)** + MySQL→CK ingestion + Spark/Flink/Hive `sql_only` + staged domain-owner loop + inline ECharts + prompt closure + FastAPI Gateway | ✅ **36/36 PASSED** (0 tokens) |
 | **Quantitative Eval** | `Context Recall@K` (100%, 0 leaks), SQL/Route Accuracy (100%), Guardrail Recall (100%), Skill Routing (100%) + Badcase Log ([eval-report.md](docs/engineering/eval-report.md)) | ✅ **15/15 PASSED** (0 tokens) |
 | **L4 Live LLM Eval** | Live **`gemini-3.5-flash-lite`**: open-ended CN/EN queries, metric-filtered details, multi-turn follow-up, guardrails, SoD | ✅ **8/8 PASSED** |
 

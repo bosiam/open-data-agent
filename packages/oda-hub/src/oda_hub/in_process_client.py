@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import fnmatch
+
 from oda_core.models import (
     BlacklistRule,
     CatalogBusinessOverlay,
@@ -12,6 +14,7 @@ from oda_core.models import (
     IntentType,
     JobSpec,
     LineageEdge,
+    MergedTableCatalog,
     MetricSpec,
     ReleaseBundle,
     ReleaseDecision,
@@ -19,6 +22,7 @@ from oda_core.models import (
     UserRole,
 )
 
+from oda_hub.retriever import HybridRrfRetriever
 from oda_hub.yaml_repository import YamlFileHubRepository
 
 
@@ -33,8 +37,13 @@ class PermissionDeniedError(Exception):
 class InProcessHubClient:
     """In-process HubClient; swappable with HttpHubClient without agent changes."""
 
-    def __init__(self, repo: YamlFileHubRepository) -> None:
+    def __init__(
+        self,
+        repo: YamlFileHubRepository,
+        retriever: HybridRrfRetriever | None = None,
+    ) -> None:
         self._repo = repo
+        self._retriever = retriever or HybridRrfRetriever()
 
     def recall_context(self, request: ContextRecallRequest) -> ContextRecallResponse:
         if request.intent == IntentType.CHITCHAT:
@@ -58,9 +67,10 @@ class InProcessHubClient:
                 if any(kw.lower() in query_lower for kw in keywords if kw):
                     matched_metrics.append(metric)
 
-        # 2. Catalog recall (exclude blacklisted tables; prioritize metric-bound tables)
+        # 2. Catalog recall (exclude blacklisted tables + strip blacklisted columns & sample fields)
+        col_rules = [r for r in blacklists if r.target_type == "column"]
         all_tables = [
-            tbl
+            self._sanitize_table(tbl, col_rules)
             for tbl in self._repo.list_merged_catalog()
             if not self._repo.is_table_blacklisted(tbl.urn, blacklists)
         ]
@@ -70,17 +80,17 @@ class InProcessHubClient:
         if bound_urns:
             selected_tables = [t for t in all_tables if t.urn in bound_urns]
         if not selected_tables:
-            for tbl in all_tables:
-                haystack = " ".join([tbl.urn, tbl.business_desc, *tbl.business_alias]).lower()
-                if any(token in haystack for token in query_lower.split() if len(token) >= 2) or (
-                    request.domain_hint and tbl.domain == request.domain_hint
-                ):
-                    selected_tables.append(tbl)
+            selected_tables = self._retriever.search_tables(
+                request.canonical_query,
+                all_tables,
+                top_k=5,
+                domain_hint=request.domain_hint,
+            )
             if not selected_tables and len(all_tables) <= 5:
                 selected_tables = all_tables
 
-        # 3. Intent-gated heavy metadata (lineage / jobs / dashboards)
-        lineage = []
+        # 3. Intent-gated heavy metadata (unified lineage projected from jobs + non-job edges)
+        lineage: list[LineageEdge] = []
         existing_jobs = []
         if request.include_lineage_override or request.intent in (
             IntentType.ETL_OR_STREAM,
@@ -89,16 +99,18 @@ class InProcessHubClient:
             IntentType.META_QA,
         ):
             selected_urns = {t.urn for t in selected_tables}
+            all_jobs = self._repo.list_jobs()
+            unified_edges = self._merge_unified_lineage(self._repo.list_lineage(), all_jobs)
             lineage = [
                 edge
-                for edge in self._repo.list_lineage()
+                for edge in unified_edges
                 if not selected_urns
                 or edge.upstream_urn in selected_urns
                 or edge.downstream_urn in selected_urns
             ]
             existing_jobs = [
                 job.model_dump(mode="json")
-                for job in self._repo.list_jobs()
+                for job in all_jobs
                 if not selected_urns
                 or any(u in selected_urns for u in (*job.source_urns, *job.target_urns))
             ]
@@ -118,6 +130,9 @@ class InProcessHubClient:
                 return ds
         return None
 
+    def list_data_sources(self) -> list[DataSource]:
+        return self._repo.list_data_sources()
+
     def register_data_source(self, source: DataSource) -> DataSource:
         return self._repo.register_data_source(source)
 
@@ -133,8 +148,60 @@ class InProcessHubClient:
     def list_blacklists(self) -> list[BlacklistRule]:
         return self._repo.list_blacklists(active_only=True)
 
+    @staticmethod
+    def _sanitize_table(
+        tbl: MergedTableCatalog, col_rules: list[BlacklistRule]
+    ) -> MergedTableCatalog:
+        blocked_names: set[str] = set()
+        safe_cols = []
+        overrides = tbl.sensitivity_overrides or {}
+        for col in tbl.columns:
+            lvl = str(overrides.get(col.name, "")).upper()
+            is_sensitive_override = lvl in ("L3", "L4")
+            is_blacklisted = any(
+                fnmatch.fnmatch(f"*.{col.name}".lower(), r.target_pattern.lower())
+                or fnmatch.fnmatch(f"{tbl.urn}.{col.name}".lower(), r.target_pattern.lower())
+                for r in col_rules
+            )
+            if is_sensitive_override or is_blacklisted:
+                blocked_names.add(col.name)
+            else:
+                safe_cols.append(col)
+        if not blocked_names:
+            return tbl
+        safe_samples = [
+            {k: v for k, v in row.items() if k not in blocked_names}
+            for row in tbl.sample_rows
+        ]
+        return tbl.model_copy(update={"columns": safe_cols, "sample_rows": safe_samples})
+
+    @staticmethod
+    def _merge_unified_lineage(
+        static_edges: list[LineageEdge], jobs: list[JobSpec]
+    ) -> list[LineageEdge]:
+        """Project JobSpec source->target pairs into unified LineageEdge view (deduped)."""
+        merged: dict[tuple[str, str], LineageEdge] = {}
+        for edge in static_edges:
+            merged[(edge.upstream_urn, edge.downstream_urn)] = edge
+        for job in jobs:
+            for src in job.source_urns:
+                for dst in job.target_urns:
+                    merged[(src, dst)] = LineageEdge(
+                        upstream_urn=src,
+                        downstream_urn=dst,
+                        job_name=job.job_name,
+                        edge_type=job.job_type,
+                        job_id=job.job_id,
+                        schedule_cron=job.schedule_cron,
+                        status=job.status,
+                    )
+        return list(merged.values())
+
     def upsert_metric_draft(self, metric: MetricSpec) -> str:
         return self._repo.save_metric_draft(metric)
+
+    def promote_metric_draft(self, draft_path: str) -> MetricSpec | None:
+        return self._repo.promote_metric_draft(draft_path)
 
     def submit_release_bundle(self, bundle: ReleaseBundle) -> ReleaseBundle:
         return self._repo.save_release_bundle(bundle)

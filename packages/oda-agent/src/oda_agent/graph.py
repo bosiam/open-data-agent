@@ -17,13 +17,13 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from oda_core.models import (
+    BlacklistRule,
     CatalogPhysicalMirror,
     ColumnMeta,
     ContextRecallRequest,
     DataSource,
     IntentType,
     JobSpec,
-    LineageEdge,
     MetricSpec,
     ReleaseBundle,
     ReleaseStatus,
@@ -49,7 +49,7 @@ from oda_agent.compiler import (
     get_dialect_hints,
     resolve_enum_followup,
 )
-from oda_agent.model_router import SYSTEM_LANGUAGE_RULE
+from oda_agent.model_router import SYSTEM_LANGUAGE_RULE, ModelTier
 from oda_agent.prompt_loader import PromptLoader
 from oda_agent.runtime_store import SqliteCheckpointSaver, SqliteRuntimeStore
 
@@ -60,7 +60,10 @@ _IP_RE = re.compile(r"ip\s*[:=]\s*([0-9A-Za-z._-]+)", re.IGNORECASE)
 _PORT_RE = re.compile(r"port\s*[:=]\s*(\d+)", re.IGNORECASE)
 _TABLE_RE = re.compile(r"table\s*[:=]\s*([A-Za-z0-9_]+)", re.IGNORECASE)
 _SQL_ONLY_RE = re.compile(
-    r"(只生成\s*sql|只写\s*sql|不用执行|不用跑|给我\s*sql|sql\s*only)", re.IGNORECASE
+    r"(只生成\s*sql|只写\s*sql|只输出.*sql|不用执行|不用跑|给我\s*sql|sql\s*only)", re.IGNORECASE
+)
+_EXPLICIT_DIALECT_RE = re.compile(
+    r"\b(spark|flink|hive|clickhouse|trino|starrocks|mysql)\b", re.IGNORECASE
 )
 _INLINE_CHART_RE = re.compile(r"(柱状图|折线图|饼图|趋势图|画个图|图表|chart)", re.IGNORECASE)
 _BI_DASHBOARD_RE = re.compile(r"(看板|dashboard|排行榜|大屏|\bBI\b)", re.IGNORECASE)
@@ -91,6 +94,7 @@ class AgentState(TypedDict, total=False):
     recalled_metrics: list[dict[str, Any]]
     recalled_tables: list[dict[str, Any]]
     recalled_lineage: list[dict[str, Any]]
+    recalled_jobs: list[dict[str, Any]]
     recalled_dashboards: list[dict[str, Any]]
     draft_metric_path: str
     draft_sql: str
@@ -114,6 +118,7 @@ class AgentState(TypedDict, total=False):
     stage_queue: list[str]
     current_stage: str
     committed_stages: list[str]
+    matched_existing_job: dict[str, Any]
     ingestion_payload: dict[str, Any]
 
 
@@ -132,8 +137,10 @@ class OpenDataAgentGraph:
         skill_registry: SkillRegistryPort | None = None,
         tracing_adapter: Any | None = None,
         chat_model: Any | None = None,
+        tier_models: dict[ModelTier, Any] | None = None,
         reference_date: date | None = None,
         prompt_loader: PromptLoader | None = None,
+        max_revisions: int = 3,
     ) -> None:
         self.hub_client = hub_client
         self.query_port = query_port
@@ -145,17 +152,23 @@ class OpenDataAgentGraph:
         self.checkpointer = checkpointer
         self.tracing_adapter = tracing_adapter
         self.chat_model = chat_model
+        self.tier_models: dict[ModelTier, Any] = dict(tier_models or {})
         self.validator = SqlglotValidator()
         self.prompts = prompt_loader or PromptLoader()
         self.reference_date = reference_date or date.today()
+        self.max_revisions = max_revisions
         self.graph = self._build_graph()
+
+    def _get_model(self, tier: ModelTier) -> Any | None:
+        return self.tier_models.get(tier) or self.chat_model
 
     # --- LLM helpers (all backed by versioned prompts/*.md templates) ---
 
     def _generate_sql_with_llm(
         self, state: AgentState, error_feedback: str | None = None
     ) -> str | None:
-        if self.chat_model is None:
+        model = self._get_model("tier_sql")
+        if model is None:
             return None
         tables_desc = [
             f"- Table `{t['urn'].split('.')[-1]}` (dialect={t['engine_dialect']}): "
@@ -168,6 +181,25 @@ class OpenDataAgentGraph:
             f"filter={m.get('filter_sql', '')} | {m.get('definition', '')}"
             for m in state.get("recalled_metrics", [])
         ]
+        lineage_items = []
+        for e in state.get("recalled_lineage", []):
+            meta_parts = [f"type={e.get('edge_type', '')}"]
+            if e.get("job_id"):
+                meta_parts.append(f"job={e['job_id']}")
+            elif e.get("job_name"):
+                meta_parts.append(f"job={e['job_name']}")
+            if e.get("schedule_cron"):
+                meta_parts.append(f"cron={e['schedule_cron']}")
+            if e.get("status"):
+                meta_parts.append(f"status={e['status']}")
+            lineage_items.append(
+                f"- {e['upstream_urn']} -> {e['downstream_urn']} [{', '.join(meta_parts)}]"
+            )
+        lineage_desc = (
+            "\nRecalled lineage & jobs:\n" + "\n".join(lineage_items) + "\n"
+            if lineage_items
+            else ""
+        )
         skill_context = ""
         if self.skill_registry and state.get("matched_skills"):
             loaded = [self.skill_registry.load_skill(sid) for sid in state["matched_skills"][:2]]
@@ -185,12 +217,13 @@ class OpenDataAgentGraph:
             dialect_hints=get_dialect_hints(dialect),
             tables_desc="\n".join(tables_desc) or "(none)",
             metrics_desc="\n".join(metrics_desc) or "(none)",
+            lineage_desc=lineage_desc,
             skill_context=skill_context,
             canonical_query=state["canonical_query"],
             fix_section=fix_section,
         )
         try:
-            resp = self.chat_model.invoke(
+            resp = model.invoke(
                 [SystemMessage(content=SYSTEM_LANGUAGE_RULE), HumanMessage(content=prompt)]
             )
             text = re.sub(
@@ -206,7 +239,8 @@ class OpenDataAgentGraph:
     def _rewrite_followup_with_llm(
         self, raw_query: str, summaries: list[dict[str, Any]]
     ) -> str | None:
-        if self.chat_model is None or not summaries:
+        model = self._get_model("tier_fast")
+        if model is None or not summaries:
             return None
         hist = "\n".join(
             f"Turn {s['turn_index']}: Q={s['canonical_query']} -> {s['key_numeric_result']}"
@@ -214,7 +248,7 @@ class OpenDataAgentGraph:
         )
         prompt = self.prompts.render("query_enhance", history=hist, raw_query=raw_query)
         try:
-            resp = self.chat_model.invoke(
+            resp = model.invoke(
                 [SystemMessage(content=SYSTEM_LANGUAGE_RULE), HumanMessage(content=prompt)]
             )
             return str(resp.content).strip().strip('"').strip("'") or None
@@ -224,7 +258,8 @@ class OpenDataAgentGraph:
     def _synthesize_answer_with_llm(
         self, state: AgentState, rows: list[dict[str, Any]], row_count: int
     ) -> str | None:
-        if self.chat_model is None:
+        model = self._get_model("tier_reasoning")
+        if model is None:
             return None
         prompt = self.prompts.render(
             "answer_synthesize",
@@ -234,7 +269,7 @@ class OpenDataAgentGraph:
             preview_rows=rows[:10],
         )
         try:
-            resp = self.chat_model.invoke(
+            resp = model.invoke(
                 [SystemMessage(content=SYSTEM_LANGUAGE_RULE), HumanMessage(content=prompt)]
             )
             return str(resp.content).strip() or None
@@ -306,7 +341,7 @@ class OpenDataAgentGraph:
         builder.add_conditional_edges(
             "release_gate",
             self._route_after_release_gate,
-            {"commit": "atomic_commit", "revise": "compile_or_draft"},
+            {"commit": "atomic_commit", "revise": "compile_or_draft", "cancel": "archive_memory"},
         )
         builder.add_conditional_edges(
             "atomic_commit",
@@ -408,7 +443,9 @@ class OpenDataAgentGraph:
             "同步" in query or "接入" in query
         ):
             return IntentType.DATA_INGESTION.value, False, "bar"
-        if any(kw in query for kw in ("定时任务", "上游依赖", "ETL")):
+        if any(
+            kw in query.lower() for kw in ("定时任务", "上游依赖", "etl", "离线任务", "实时任务")
+        ) or (_EXPLICIT_DIALECT_RE.search(query) and ("任务" in query or "作业" in query)):
             return IntentType.ETL_OR_STREAM.value, False, "bar"
         return IntentType.DATA_QUERY.value, False, "bar"
 
@@ -490,6 +527,7 @@ class OpenDataAgentGraph:
                         "recalled_metrics": [],
                         "recalled_tables": [],
                         "recalled_lineage": [],
+                        "recalled_jobs": [],
                         "recalled_dashboards": [],
                         "sop_path": SopPath.BLOCKED.value,
                         "status": "rejected",
@@ -515,6 +553,7 @@ class OpenDataAgentGraph:
             "recalled_metrics": metrics,
             "recalled_tables": tables,
             "recalled_lineage": lineage,
+            "recalled_jobs": resp.existing_jobs,
             "recalled_dashboards": resp.existing_dashboards,
             "domain": domain,
         }
@@ -527,40 +566,72 @@ class OpenDataAgentGraph:
         metrics = state.get("recalled_metrics", [])
         tables = state.get("recalled_tables", [])
 
-        if ("业务 MySQL 主库" in q or "mysql 主库" in q.lower()) and "关联" not in q:
+        sources = self.hub_client.list_data_sources()
+        q_lower = q.lower()
+        mentioned_sources = [
+            ds
+            for ds in sources
+            if ds.engine_dialect.lower() in q_lower or ds.source_id.lower() in q_lower
+        ]
+        mentioned_dialects = {ds.engine_dialect.lower() for ds in mentioned_sources}
+        table_dialects = {str(t["engine_dialect"]).lower() for t in tables}
+        is_cross_engine = len(mentioned_dialects) > 1 or (
+            len(table_dialects) > 1 and "关联" in q
+        )
+
+        if state.get("intent") == IntentType.DATA_INGESTION.value:
+            dup_job = self._find_matching_online_job(state, tables, q)
+            if dup_job is not None:
+                return self._duplicate_job_response(dup_job)
+            target_ds = self._pick_target_olap_source(sources, q_lower)
+            target_dialect = target_ds.engine_dialect if target_ds else "clickhouse"
+            return self._attach_staged_queue(
+                {"sop_path": SopPath.PATH_B.value, "target_dialect": target_dialect},
+                state,
+                SopPath.PATH_B.value,
+                q,
+            )
+
+        if is_cross_engine:
+            target_ds = self._pick_target_olap_source(sources, q_lower)
+            target_dialect = target_ds.engine_dialect if target_ds else "clickhouse"
+            return self._attach_staged_queue(
+                {"sop_path": SopPath.PATH_B.value, "target_dialect": target_dialect},
+                state,
+                SopPath.PATH_B.value,
+                q,
+            )
+
+        oltp_table_blocked = (
+            state.get("intent") == IntentType.DATA_QUERY.value
+            and bool(tables)
+            and not tables[0].get("allow_direct_query", True)
+        )
+        oltp_source_blocked = (
+            state.get("intent") == IntentType.DATA_QUERY.value
+            and bool(mentioned_sources)
+            and all(not ds.allow_direct_query for ds in mentioned_sources)
+        )
+        if oltp_table_blocked or oltp_source_blocked:
             self.runtime_store.record_audit(
                 state["session_id"],
                 state["user_id"],
                 "OLTP_DIRECT_QUERY_BLOCKED",
-                "Direct analytical query on oltp_business primary DB is forbidden.",
+                "Direct analytical query on allow_direct_query=false data source is forbidden.",
             )
             return {
                 "sop_path": SopPath.BLOCKED.value,
                 "status": "failed",
                 "blocked_reason": (
-                    "OLTP_PROTECTED: Direct heavy queries against oltp_business primary DB "
+                    "OLTP_PROTECTED: Direct heavy queries against this data source "
                     "are forbidden (allow_direct_query=false). Query the OLAP warehouse or "
                     "create an ingestion sync job."
                 ),
             }
 
-        if state.get("intent") == IntentType.DATA_INGESTION.value:
-            return self._attach_staged_queue(
-                {"sop_path": SopPath.PATH_B.value, "target_dialect": "clickhouse"},
-                state,
-                SopPath.PATH_B.value,
-                q,
-            )
-
-        if ("MySQL" in q and "ClickHouse" in q) or (
-            len({t["engine_dialect"] for t in tables}) > 1 and "关联" in q
-        ):
-            return self._attach_staged_queue(
-                {"sop_path": SopPath.PATH_B.value, "target_dialect": "clickhouse"},
-                state,
-                SopPath.PATH_B.value,
-                q,
-            )
+        dup_job = self._find_matching_online_job(state, tables, q)
+        if dup_job is not None:
+            return self._duplicate_job_response(dup_job)
 
         is_public_or_team = any(kw in q for kw in ("公开", "团队", "日报看板"))
         is_new_metric = (
@@ -574,7 +645,9 @@ class OpenDataAgentGraph:
             and not is_public_or_team
         )
 
-        if is_new_metric:
+        if state.get("intent") == IntentType.ETL_OR_STREAM.value:
+            sop_path = SopPath.PATH_B.value
+        elif is_new_metric:
             sop_path = SopPath.PATH_C.value
         elif is_public_or_team and ("按区域" in q or "按渠道" in q):
             sop_path = SopPath.PATH_B.value
@@ -583,12 +656,64 @@ class OpenDataAgentGraph:
         else:
             sop_path = SopPath.PATH_A.value
 
-        dialect = tables[0]["engine_dialect"] if tables else "sqlite"
+        explicit_m = _EXPLICIT_DIALECT_RE.search(q)
+        dialect = (
+            explicit_m.group(1).lower()
+            if explicit_m
+            else (tables[0]["engine_dialect"] if tables else "sqlite")
+        )
         out = self._attach_staged_queue(
             {"sop_path": sop_path, "target_dialect": dialect}, state, sop_path, q
         )
         self._trace(state, "complexity_check", {"sop_path": sop_path, "dialect": dialect})
         return out
+
+    @staticmethod
+    def _duplicate_job_response(dup_job: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "sop_path": SopPath.BLOCKED.value,
+            "status": "completed",
+            "matched_existing_job": dup_job,
+            "blocked_reason": (
+                f"DUPLICATE_JOB_EXISTS: 在线任务 {dup_job.get('job_id')} "
+                f"({dup_job.get('job_type')}) 已覆盖目标表 {dup_job.get('target_urns')}，"
+                "无需重复新建；如需修改调度或字段请明确变更项。"
+            ),
+        }
+
+    @staticmethod
+    def _pick_target_olap_source(sources: list[DataSource], q_lower: str) -> DataSource | None:
+        olaps = [s for s in sources if s.source_role == SourceRole.OLAP_WAREHOUSE]
+        for ds in olaps:
+            if ds.engine_dialect.lower() in q_lower:
+                return ds
+        non_sqlite = [s for s in olaps if s.engine_dialect.lower() != "sqlite"]
+        return non_sqlite[0] if non_sqlite else (olaps[0] if olaps else None)
+
+    @staticmethod
+    def _find_matching_online_job(
+        state: AgentState, tables: list[dict[str, Any]], q: str
+    ) -> dict[str, Any] | None:
+        if state.get("sql_only"):
+            return None
+        intent = state.get("intent")
+        jobs = [j for j in state.get("recalled_jobs", []) if j.get("status") == "online"]
+        if not jobs:
+            return None
+        if intent == IntentType.DATA_INGESTION.value:
+            tbl_m = _TABLE_RE.search(q)
+            table_name = tbl_m.group(1) if tbl_m else "orders"
+            for job in jobs:
+                if job.get("job_type") == "ingestion_sync" and any(
+                    str(u).endswith(f".{table_name}") for u in job.get("target_urns", [])
+                ):
+                    return job
+        elif intent == IntentType.ETL_OR_STREAM.value:
+            target_urns = {t["urn"] for t in tables}
+            for job in jobs:
+                if any(u in target_urns for u in job.get("target_urns", [])):
+                    return job
+        return None
 
     @staticmethod
     def _attach_staged_queue(
@@ -616,10 +741,22 @@ class OpenDataAgentGraph:
 
     def _draft_ingestion_pipeline(self, state: AgentState) -> dict[str, Any]:
         q = state["canonical_query"]
+        sources = self.hub_client.list_data_sources()
         ip_m, port_m, tbl_m = _IP_RE.search(q), _PORT_RE.search(q), _TABLE_RE.search(q)
-        host = ip_m.group(1) if ip_m else "mysql-primary.internal"
-        port = int(port_m.group(1)) if port_m else 3306
-        table_name = tbl_m.group(1) if tbl_m else "orders"
+        oltp_defaults = [s for s in sources if s.source_role == SourceRole.OLTP_BUSINESS]
+        default_cfg = oltp_defaults[0].connection_config if oltp_defaults else {}
+        host = ip_m.group(1) if ip_m else str(default_cfg.get("host", ""))
+        port = int(port_m.group(1)) if port_m else int(default_cfg.get("port", 3306) or 3306)
+        table_name = tbl_m.group(1) if tbl_m else ""
+        if not host or not table_name:
+            return {
+                "sop_path": SopPath.BLOCKED.value,
+                "status": "rejected",
+                "blocked_reason": (
+                    "MISSING_INGESTION_PARAMS: 请明确指定源库地址与表名"
+                    "（如 ip:x.x.x.x table:xxx）。"
+                ),
+            }
 
         ds = self.hub_client.find_data_source(host, port)
         if ds is None:
@@ -654,7 +791,6 @@ class OpenDataAgentGraph:
                     connection_config={"host": host, "port": port},
                     secret_ref=secret_ref,
                     allow_direct_query=False,
-                    allow_ingestion_source=True,
                 )
             )
 
@@ -663,7 +799,10 @@ class OpenDataAgentGraph:
         mirror = self.catalog_port.sniff_table(ds, table_name)
         self.hub_client.sync_physical_mirror(mirror)
 
-        target_urn = f"clickhouse.ods.{table_name}"
+        target_ds = self._pick_target_olap_source(sources, q.lower())
+        target_dialect = target_ds.engine_dialect if target_ds else "clickhouse"
+        target_source_id = target_ds.source_id if target_ds else "dw_target_olap"
+        target_urn = f"{target_dialect}.ods.{table_name}"
         blacklists = self.hub_client.list_blacklists()
         ddl, safe_cols, stripped = map_mysql_to_clickhouse_ddl(
             f"ods.{table_name}", mirror.columns, blacklists
@@ -677,10 +816,12 @@ class OpenDataAgentGraph:
         return {
             "draft_ddl": ddl,
             "draft_sql": f"SELECT * FROM ods.{table_name} LIMIT 10",  # noqa: S608
-            "target_dialect": "clickhouse",
+            "target_dialect": target_dialect,
             "ingestion_payload": {
                 "source_urn": mirror.urn,
                 "target_urn": target_urn,
+                "target_source_id": target_source_id,
+                "target_dialect": target_dialect,
                 "table_name": table_name,
                 "safe_columns": [c.model_dump(mode="json") for c in safe_cols],
                 "stripped_sensitive_columns": stripped,
@@ -720,6 +861,11 @@ class OpenDataAgentGraph:
                 "draft_sql": sql,
                 "soft_guidance": "提示：该指标尚未注册为标准指标，确认无误后可一键沉淀至指标池。",
             }
+
+        if sop_path == SopPath.PATH_B.value and state.get("sql_only"):
+            ddl, sql = draft_ddl_and_query_from_tables(tables, feedback)
+            llm_sql = self._generate_sql_with_llm(state)
+            return {"draft_ddl": ddl, "draft_sql": llm_sql or sql}
 
         if state.get("approval_mode") == "staged" and state.get("current_stage"):
             return self._draft_staged_step(state, tables)
@@ -776,7 +922,19 @@ class OpenDataAgentGraph:
         sql = state.get("draft_sql", "")
         ddl = state.get("draft_ddl", "")
         dialect = state.get("target_dialect", "sqlite")
-        rules = self.hub_client.list_blacklists()
+        rules = list(self.hub_client.list_blacklists())
+        for tbl in state.get("recalled_tables", []):
+            bare = str(tbl.get("urn", "")).split(".")[-1]
+            for col_name, lvl in (tbl.get("sensitivity_overrides") or {}).items():
+                if str(lvl).upper() in ("L3", "L4"):
+                    rules.append(
+                        BlacklistRule(
+                            rule_id=f"ov_{bare}_{col_name}",
+                            target_type="column",
+                            target_pattern=f"*.{col_name}",
+                            action="DENY_EXPORT",
+                        )
+                    )
 
         violations: list[str] = []
         normalized_sql = sql
@@ -813,43 +971,46 @@ class OpenDataAgentGraph:
     def _route_after_guardrails(self, state: AgentState) -> str:
         if state.get("blocked_reason"):
             return "blocked"
-        if state["sop_path"] in (SopPath.PATH_B.value, SopPath.PATH_C.value):
-            return "release_gate"
         if state.get("sql_only"):
             return "sql_only"
+        if state["sop_path"] in (SopPath.PATH_B.value, SopPath.PATH_C.value):
+            return "release_gate"
         return "execute"
 
     # --- Stage 3: 4-Way Delivery, Staged Domain-Owner Approval & Commit ---
 
     def _node_deliver_sql_only(self, state: AgentState) -> dict[str, Any]:
+        ddl = state.get("draft_ddl", "")
         sql = state.get("draft_sql", "")
         dialect = state.get("target_dialect", "sqlite")
+        combined = f"{ddl};\n\n{sql}" if ddl else sql
         self._trace(state, "deliver_sql_only", {"dialect": dialect, "executed": False})
         return {
             "deliverable_status": "sql_only",
             "status": "completed",
             "final_answer": (
-                f"已生成并通过 {dialect} 方言 AST 校验的只读 SQL（未执行查询）：\n"
-                f"```sql\n{sql}\n```"
+                f"已生成并通过 {dialect} 方言 AST 校验的 SQL"
+                f"（未执行/未发布，可直接搬运至外部平台）：\n```sql\n{combined}\n```"
             ),
         }
 
     def _node_execute_and_deliver(self, state: AgentState) -> dict[str, Any]:
         sql = state["draft_sql"]
-        res = self.query_port.execute_readonly(sql, dialect="sqlite", limit=100)
+        dialect = state.get("target_dialect", "sqlite")
+        res = self.query_port.execute_readonly(sql, dialect=dialect, limit=100)
 
-        if not res.ok and self.chat_model is not None:
+        if not res.ok and self._get_model("tier_sql") is not None:
             fixed_sql = self._generate_sql_with_llm(state, error_feedback=res.error)
             if fixed_sql:
                 val = self.validator.validate_safe(
                     fixed_sql,
-                    dialect="sqlite",
+                    dialect=dialect,
                     blacklists=self.hub_client.list_blacklists(),
                     default_limit=100,
                 )
                 if val.is_valid:
                     sql = val.normalized_sql
-                    res = self.query_port.execute_readonly(sql, dialect="sqlite", limit=100)
+                    res = self.query_port.execute_readonly(sql, dialect=dialect, limit=100)
 
         bi_draft = state.get("bi_draft", {})
         chart_spec: dict[str, Any] = {}
@@ -937,6 +1098,7 @@ class OpenDataAgentGraph:
         comment = decision_payload.get("comment", "")
 
         if decision != "approve":
+            next_rev = state.get("revision_count", 0) + 1
             self.runtime_store.save_memory_case(
                 domain=state.get("domain", "default"),
                 user_id=state["user_id"],
@@ -945,18 +1107,38 @@ class OpenDataAgentGraph:
                 is_bad_case=True,
                 feedback=comment,
             )
+            if decision == "cancel" or next_rev >= self.max_revisions:
+                reason = comment or f"已达到最大审批驳回次数上限 ({self.max_revisions})"
+                return {
+                    "bundle_id": bundle_id,
+                    "revision_feedback": comment,
+                    "revision_count": next_rev,
+                    "deliverable_status": "cancelled",
+                    "status": "cancelled",
+                    "final_answer": f"审批流程已驳回终止：{reason}",
+                }
             return {
                 "bundle_id": bundle_id,
                 "revision_feedback": comment,
-                "revision_count": state.get("revision_count", 0) + 1,
+                "revision_count": next_rev,
                 "status": "revising",
             }
         return {"bundle_id": bundle_id, "status": "approved"}
 
     def _route_after_release_gate(self, state: AgentState) -> str:
-        return "commit" if state.get("status") == "approved" else "revise"
+        status = state.get("status")
+        if status == "approved":
+            return "commit"
+        if status == "cancelled":
+            return "cancel"
+        return "revise"
 
     def _node_atomic_commit(self, state: AgentState) -> dict[str, Any]:
+        stage = state.get("current_stage", "")
+        draft_metric_path = state.get("draft_metric_path", "")
+        if draft_metric_path and (state.get("approval_mode") != "staged" or stage == "metric"):
+            self.hub_client.promote_metric_draft(draft_metric_path)
+
         bi_draft = state.get("bi_draft", {})
         if bi_draft and bi_draft.get("draft_id"):
             bi_draft = self.bi_port.publish_dashboard(bi_draft["draft_id"])
@@ -964,21 +1146,15 @@ class OpenDataAgentGraph:
         ing = state.get("ingestion_payload", {})
         if ing and self.ingestion_port is not None:
             published = self.ingestion_port.publish_sync(ing["sync_draft"]["draft_id"])
+            target_source_id = ing.get("target_source_id", "dw_target_olap")
+            target_dialect = ing.get("target_dialect", "clickhouse")
             self.hub_client.sync_physical_mirror(
                 CatalogPhysicalMirror(
                     urn=ing["target_urn"],
-                    source_id="dw_clickhouse_prod",
-                    engine_dialect="clickhouse",
+                    source_id=target_source_id,
+                    engine_dialect=target_dialect,
                     source_system="oda_ingestion_commit",
                     columns=[ColumnMeta.model_validate(c) for c in ing["safe_columns"]],
-                )
-            )
-            self.hub_client.add_lineage_edge(
-                LineageEdge(
-                    upstream_urn=ing["source_urn"],
-                    downstream_urn=ing["target_urn"],
-                    job_name=f"sync_{ing['table_name']}_to_ck",
-                    edge_type="ingestion_sync",
                 )
             )
             self.hub_client.register_job(

@@ -11,7 +11,9 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
 import yaml
+from oda_agent.model_router import BuiltinLangChainRouter
 from oda_agent.prompt_loader import PromptLoader
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -128,11 +130,14 @@ def test_prompt_templates_exist_and_render_cleanly() -> None:
         dialect_hints="Use MergeTree",
         tables_desc="- t1",
         metrics_desc="- m1",
+        lineage_desc="\nRecalled lineage & jobs:\n- src.t0 -> dw.t1 [type=batch_etl, job=job_1]\n",
         skill_context="",
         canonical_query="total",
         fix_section="",
     )
     assert "clickhouse" in rendered_sql
+    assert "src.t0 -> dw.t1" in rendered_sql
+    assert "job_1" in rendered_sql
     rendered_ans = loader.render(
         "answer_synthesize",
         raw_query="DAU?",
@@ -141,3 +146,23 @@ def test_prompt_templates_exist_and_render_cleanly() -> None:
         preview_rows=[{"a": 1}],
     )
     assert "SELECT 1" in rendered_ans
+
+
+def test_model_router_resolves_per_tier_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """BuiltinLangChainRouter resolves tier_fast / tier_sql / tier_reasoning independently."""
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("ODA_TIER_FAST_MODEL", "gemini-fast-custom")
+    monkeypatch.setenv("ODA_TIER_SQL_MODEL", "gemini-sql-custom")
+    monkeypatch.delenv("ODA_TIER_REASONING_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+
+    router = BuiltinLangChainRouter()
+    assert router.resolve_config(provider="gemini", tier="tier_fast").model_name == (
+        "gemini-fast-custom"
+    )
+    assert router.resolve_config(provider="gemini", tier="tier_sql").model_name == (
+        "gemini-sql-custom"
+    )
+    assert router.resolve_config(provider="gemini", tier="tier_reasoning").model_name == (
+        "gemini-3.5-flash-lite"
+    )

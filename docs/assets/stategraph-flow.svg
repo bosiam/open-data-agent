@@ -54,8 +54,8 @@
 
   <!-- 1. intake -->
   <rect x="32" y="98" width="194" height="84" rx="9" fill="#122033" stroke="#58a6ff" stroke-width="1.6" />
-  <rect x="44" y="108" width="106" height="18" rx="4" fill="#1f3a5f" />
-  <text x="97" y="121" text-anchor="middle" class="badge" fill="#79c0ff">Code · 防明文密码</text>
+  <rect x="44" y="108" width="156" height="18" rx="4" fill="#32234d" />
+  <text x="122" y="121" text-anchor="middle" class="badge" fill="#d2a8ff">Code 护栏 + LLM 意图</text>
   <text x="44" y="143" class="card-title">1. intake</text>
   <text x="44" y="160" class="card-sub">意图分类 · sql_only 识别</text>
   <text x="44" y="175" class="card-sub">双角色工具白名单裁剪</text>
@@ -84,8 +84,8 @@
 
   <!-- 4. complexity_check -->
   <rect x="764" y="98" width="216" height="84" rx="9" fill="#122033" stroke="#58a6ff" stroke-width="1.6" />
-  <rect x="776" y="108" width="96" height="18" rx="4" fill="#1f3a5f" />
-  <text x="824" y="121" text-anchor="middle" class="badge" fill="#79c0ff">Code · 路径规划</text>
+  <rect x="776" y="108" width="166" height="18" rx="4" fill="#32234d" />
+  <text x="859" y="121" text-anchor="middle" class="badge" fill="#d2a8ff">Code 硬路由 + 可选 LLM</text>
   <text x="776" y="143" class="card-title">4. complexity_check</text>
   <text x="776" y="160" class="card-sub">判定 Path A / B / C 阶段队列</text>
   <text x="776" y="175" class="card-sub">OLTP 主库保护 · 跨引擎降级</text>

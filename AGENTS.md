@@ -28,6 +28,8 @@ uv run python tests/evals/run_live_eval.py   # L4 Live LLM eval (run on agent/pr
 4. **2-Strike Reset Rule**: If fixing the same bug fails twice in a row, stop piling patches—`git reset --hard` to the last green commit, diagnose root cause, and retry cleanly.
 5. **Compound the Harness**: Every repeat bug or pitfall must be pushed down the verification pyramid (API → Lint/AST → Test) and logged in `docs/engineering/harness-changelog.md`.
 6. **Cross-Doc & Bilingual Sync**: Whenever ANY doc (`docs/*.md`, `README*.md`, `AGENTS*.md`, `specs/*.md`) is modified, review all sibling docs for consistency and **automatically sync paired EN/ZH files** (`AGENTS.md` ↔ `AGENTS_zh.md`, `README.md` ↔ `README_en.md`).
+7. **Producer → Consumer → Side-Effect Closure**: Whenever adding a state field, recalled metadata item, or `interrupt` type, assert all 3 ends in tests (producer output, downstream consumer / `SpyChatModel` prompt, and next-turn persisted side-effect) and check all 5 consumers (`graph.py`, `prompts/*.md`, `app.py`, `oda_cli.py`, `docs/03`).
+8. **Local Review Before Push**: Keep all code and doc edits local after running gates; never `git push` until the human explicitly approves.
 
 ## 4. Zero-Manual-Code-Review Delivery Loop
 1. **Slice & Contract**: Propose 1 vertical slice + 3–5 executable assertions (including >=1 negative safety assertion) for human sign-off.

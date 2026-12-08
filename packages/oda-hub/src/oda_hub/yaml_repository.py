@@ -192,6 +192,27 @@ class YamlFileHubRepository:
         self._write_yaml(draft_path, draft.model_dump(mode="json"))
         return str(draft_path)
 
+    def promote_metric_draft(self, draft_path: str) -> MetricSpec | None:
+        """Promote an approved metric draft into active metrics.yaml."""
+        path = Path(draft_path)
+        if not path.exists():
+            return None
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not data:
+            return None
+        metric = MetricSpec.model_validate(data).model_copy(
+            update={"status": AssetStatus.ACTIVE}
+        )
+        metrics = [
+            m for m in self.list_metrics(active_only=False) if m.metric_id != metric.metric_id
+        ]
+        metrics.append(metric)
+        self._write_yaml(
+            self.root / "metrics.yaml",
+            [m.model_dump(mode="json") for m in metrics],
+        )
+        return metric
+
     def disable_metric(self, metric_id: str) -> MetricSpec:
         """Soft-disable a metric (No Physical Delete)."""
         metrics = self.list_metrics(active_only=False)

@@ -115,6 +115,15 @@ def map_mysql_to_clickhouse_ddl(
     return ddl, safe_columns, stripped
 
 
+_SQLGLOT_DIALECT_MAP: dict[str, str] = {
+    "flink": "hive",
+}
+
+
+def _to_sqlglot_dialect(dialect: str) -> str:
+    return _SQLGLOT_DIALECT_MAP.get(dialect.lower(), dialect.lower())
+
+
 class SqlglotValidator:
     """L1 built-in multi-dialect SQL AST guardrail validator (No-Delete + Blacklist + LIMIT)."""
 
@@ -189,9 +198,10 @@ class SqlglotValidator:
         allow_ddl: bool = False,
         default_limit: int | None = 100,
     ) -> SqlValidationResult:
+        parse_dialect = _to_sqlglot_dialect(dialect)
         violations: list[str] = []
         try:
-            parsed_list = sqlglot.parse(sql, read=dialect)
+            parsed_list = sqlglot.parse(sql, read=parse_dialect)
         except Exception as exc:
             return SqlValidationResult(
                 is_valid=False, dialect=dialect, violations=[f"SQL_PARSE_ERROR: {exc}"]
@@ -205,7 +215,7 @@ class SqlglotValidator:
         referenced_columns: list[str] = []
         for stmt in statements:
             self._check_statement_safety(
-                stmt, dialect, allow_ddl, violations, referenced_tables, referenced_columns
+                stmt, parse_dialect, allow_ddl, violations, referenced_tables, referenced_columns
             )
 
         self._check_blacklists(blacklists or [], referenced_tables, referenced_columns, violations)
@@ -219,7 +229,7 @@ class SqlglotValidator:
                 and stmt.args.get("limit") is None
             ):
                 stmt = stmt.limit(default_limit)
-            normalized_sql = stmt.sql(dialect=dialect)
+            normalized_sql = stmt.sql(dialect=parse_dialect)
 
         return SqlValidationResult(
             is_valid=len(violations) == 0,

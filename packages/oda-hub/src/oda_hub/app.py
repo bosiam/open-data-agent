@@ -18,7 +18,7 @@ from oda_adapters.local_adapters import (
 )
 from oda_adapters.mock_adapters import JsonlFileTracingAdapter, MockBIAdapter
 from oda_agent.graph import OpenDataAgentGraph
-from oda_agent.model_router import BuiltinLangChainRouter
+from oda_agent.model_router import BuiltinLangChainRouter, ModelTier
 from oda_agent.runtime_store import SqliteCheckpointSaver, SqliteRuntimeStore
 from oda_core.models import ContextRecallRequest, ReleaseDecision, UserRole
 from pydantic import BaseModel, Field
@@ -93,12 +93,17 @@ def build_runtime(
     tracer = JsonlFileTracingAdapter(trace_log_path) if trace_log_path else None
 
     chat_model = None
+    tier_models: dict[ModelTier, Any] = {}
     llm_mode = "deterministic"
     if enable_llm:
         router = BuiltinLangChainRouter()
-        cfg = router.resolve_config(provider=provider)
+        cfg = router.resolve_config(provider=provider, tier="tier_fast")
         if cfg.api_key and cfg.provider != "ollama":
-            chat_model = router.get_chat_model(provider=cfg.provider, model_name=cfg.model_name)
+            tiers: tuple[ModelTier, ...] = ("tier_fast", "tier_sql", "tier_reasoning")
+            tier_models = {
+                t: router.get_chat_model(provider=cfg.provider, tier=t) for t in tiers
+            }
+            chat_model = tier_models["tier_fast"]
             llm_mode = f"{cfg.provider}:{cfg.model_name}"
 
     skills_dir = Path(data_pool_dir).resolve().parent / "skills"
@@ -113,6 +118,7 @@ def build_runtime(
         checkpointer=checkpointer,
         tracing_adapter=tracer,
         chat_model=chat_model,
+        tier_models=tier_models,
     )
     return GatewayRuntime(repo=repo, hub_client=hub_client, agent=agent, llm_mode=llm_mode)
 
