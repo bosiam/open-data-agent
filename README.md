@@ -2,7 +2,7 @@
 
 中文文档 | [English](README_en.md)
 
-> 面向开源工程标准的企业级大数据 Agent 平台。以 **LangGraph 确定性状态机** 为编排骨架、以 **控制面（`oda-hub`）+ 执行面（Skills → SPI Adapters）双平面解耦** 为核心架构，零向量库、零 JVM 即可 3 分钟本地起跑。
+> 面向开源工程标准的企业级大数据 Agent 平台。以 **LangGraph 确定性状态机** 为编排骨架、以 **控制面（`oda-hub`）+ 执行面（Skills → SPI Adapters）双平面解耦** 为核心架构，纯 Python 轻量内核，无需外部重型中间件即可 3 分钟本地起跑。
 
 ![Open Data Agent 实时验证演示](docs/assets/demo-verification.gif)
 
@@ -33,7 +33,7 @@
 - **三路径自适应 SOP + 分阶段域审批 Loop**：
   - **Path A（免审直出）**：支持 `sql_only`（0 次 DB 执行直出过检 SQL）、沙箱查数、**对话内嵌 ECharts 图表（免外部 BI）** 与私有 BI 草稿；
   - **Path B / C（分阶段域审批 `staged` / 合并 `bundled` 可配）**：按 `① 指标治理负责人 → ② 数仓开发/运维 → ③ BI 管理员` 逐级过关，上游驳回立即 Fail-Fast，不触发下游浪费，终审落地后自动衔接出数；内置可配置职责分离（SoD）、OLTP 主库保护、明文密码拦截脱敏与全系统禁止物理删除（No-Delete）。
-- **意图驱动召回 + 双轨多方言 SQL + 3 级检索演进**：标准指标走 `SemanticPort` 确定性编译防幻觉，开放探索与 DDL/ETL 走 LLM + Dialect Hints；支持 MySQL / ClickHouse / Trino / Spark / Hive / Flink 多方言转译校验；MVP 零向量库（Level 0 BM25 + 别名）平滑演进至 `pgvector` 与独立向量库。
+- **意图驱动召回 + 双轨多方言 SQL + 混合检索演进**：标准指标走 `SemanticPort` 确定性编译防幻觉，开放探索与 DDL/ETL 走 LLM + Dialect Hints；支持 MySQL / ClickHouse / Trino / Spark / Hive / Flink 多方言转译校验；默认内置**内存向量 + BM25 RRF 混合检索**，通过 `VectorIndexPort` SPI 可平滑切换至 `pgvector` 或 Qdrant / Milvus。
 - **多模型支持与全链路可观测**：原生支持 **Gemini**、OpenAI、DashScope、DeepSeek 及本地 Ollama/vLLM；基于 `CallbackHandler` + OpenTelemetry 记录每一步执行，零侵入对接 **Langfuse**。
 
 ## 3 分钟快速开始

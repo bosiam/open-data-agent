@@ -2,7 +2,7 @@
 
 [中文文档](README.md) | English
 
-> An open-source, vendor-neutral **Enterprise Data Agent Platform** built on **LangGraph deterministic state machines**, a **Dual-Plane (Control Hub + Execution Skills/SPI)** architecture, and **Zero-Friction Local Quickstart** (no vector DB or JVM required for MVP).
+> An open-source, vendor-neutral **Enterprise Data Agent Platform** built on **LangGraph deterministic state machines**, a **Dual-Plane (Control Hub + Execution Skills/SPI)** architecture, and a **lightweight pure-Python local quickstart** (no external middleware required).
 
 ![Open Data Agent Live Verification](docs/assets/demo-verification.gif)
 
@@ -33,7 +33,7 @@
 - **Adaptive 3-Path SOP + Staged Domain-Owner Approval Loop**:
   - **Path A (Zero-Gate Fast Path)**: Supports `sql_only` (0 DB calls, validated SQL only), read-only sandbox queries, **inline ECharts `chart_spec` without external BI**, and private BI drafts.
   - **Path B / C (Configurable `staged` / `bundled` Approvals)**: In `staged` mode, advances sequentially across domain owners (`metric_owner` → `data_eng_owner` → `bi_owner`) with Fail-Fast rejection and auto-execution on final commit; enforces configurable SoD (`approver != applicant`), plaintext secret redaction, OLTP protection, and **No Physical Delete**.
-- **Intent-Driven Recall, Dual-Track Multi-Dialect SQL & 3-Tier Retrieval Evolution**: Deterministic `SemanticPort` compilation for standard metrics + LLM/Dialect Hints for ad-hoc/DDL/ETL; Level 0 (BM25 + aliases, zero vector DB) → Level 1 (`pgvector` + BM25) → Level 2 (Qdrant/Milvus + Rerank) with zero LangGraph node changes.
+- **Intent-Driven Recall, Dual-Track Multi-Dialect SQL & Hybrid Retrieval**: Deterministic `SemanticPort` compilation for standard metrics + LLM/Dialect Hints for ad-hoc/DDL/ETL; built-in **in-memory Vector + BM25 RRF hybrid retrieval** with pluggable `VectorIndexPort` SPI for `pgvector`, Qdrant, or Milvus with zero LangGraph node changes.
 - **Multi-Provider LLM & Full Observability**: Supports **Gemini**, OpenAI, DashScope, DeepSeek, Ollama/vLLM via `langchain-core` + `langchain-openai`, with per-step tracing ready for **Langfuse** / OpenTelemetry.
 
 ## 3-Minute Quickstart
