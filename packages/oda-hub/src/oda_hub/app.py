@@ -11,6 +11,7 @@ from typing import Any, Literal
 from fastapi import FastAPI, HTTPException
 from langgraph.types import Command
 from oda_adapters.local_adapters import (
+    LocalFilesystemSkillAdapter,
     MockIngestionAdapter,
     MockMySqlCatalogAdapter,
     SqliteQueryAdapter,
@@ -100,12 +101,14 @@ def build_runtime(
             chat_model = router.get_chat_model(provider=cfg.provider, model_name=cfg.model_name)
             llm_mode = f"{cfg.provider}:{cfg.model_name}"
 
+    skills_dir = Path(data_pool_dir).resolve().parent / "skills"
     agent = OpenDataAgentGraph(
         hub_client=hub_client,
         query_port=query_port,
         bi_port=bi_port,
         ingestion_port=MockIngestionAdapter(),
         catalog_port=MockMySqlCatalogAdapter(),
+        skill_registry=LocalFilesystemSkillAdapter(skills_dir),
         runtime_store=runtime_store,
         checkpointer=checkpointer,
         tracing_adapter=tracer,

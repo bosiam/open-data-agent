@@ -11,6 +11,9 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import yaml
+from oda_agent.prompt_loader import PromptLoader
+
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGES_DIR = ROOT / "packages"
 
@@ -79,3 +82,62 @@ def test_no_physical_delete_routes_registered() -> None:
                     f"NO_DELETE_VIOLATION: Physical DELETE route found in "
                     f"{py_file.relative_to(ROOT)}:{node.lineno}. Use soft-disable/archive."
                 )
+
+
+def test_oda_agent_contains_no_hardcoded_data_pool_business_literals() -> None:
+    """Domain-agnostic kernel invariant: oda-agent must never hardcode data_pool tables/enums."""
+    pool_dir = ROOT / "data_pool"
+    forbidden_tokens: set[str] = {"ods_raw"}
+
+    mirrors = yaml.safe_load((pool_dir / "catalog_mirrors.yaml").read_text(encoding="utf-8")) or []
+    for item in mirrors:
+        urn = str(item.get("urn", ""))
+        if "." in urn:
+            forbidden_tokens.add(urn.split(".")[-1])
+
+    overlays = (
+        yaml.safe_load((pool_dir / "catalog_overlays.yaml").read_text(encoding="utf-8")) or []
+    )
+    for item in overlays:
+        for values in (item.get("enum_dicts") or {}).values():
+            for val in values:
+                # Guard domain-specific enum values (e.g. region names) from leaking into kernel
+                if any(ord(ch) > 127 for ch in str(val)):
+                    forbidden_tokens.add(str(val))
+
+    agent_src = PACKAGES_DIR / "oda-agent" / "src"
+    for py_file in _iter_py_files(agent_src):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                for tok in forbidden_tokens:
+                    assert tok not in node.value, (
+                        f"DOMAIN_LEAK_VIOLATION: Hardcoded data_pool token '{tok}' found in "
+                        f"{py_file.relative_to(ROOT)}:{node.lineno}. Read dynamically from oda-hub."
+                    )
+
+
+def test_prompt_templates_exist_and_render_cleanly() -> None:
+    """All LLM prompts must live in versioned `prompts/*.md` templates and render cleanly."""
+    loader = PromptLoader()
+    rendered_enhance = loader.render("query_enhance", history="Turn 1: Q=DAU", raw_query="North?")
+    assert "Turn 1: Q=DAU" in rendered_enhance
+    rendered_sql = loader.render(
+        "sql_generate",
+        dialect="clickhouse",
+        dialect_hints="Use MergeTree",
+        tables_desc="- t1",
+        metrics_desc="- m1",
+        skill_context="",
+        canonical_query="total",
+        fix_section="",
+    )
+    assert "clickhouse" in rendered_sql
+    rendered_ans = loader.render(
+        "answer_synthesize",
+        raw_query="DAU?",
+        draft_sql="SELECT 1",
+        row_count=1,
+        preview_rows=[{"a": 1}],
+    )
+    assert "SELECT 1" in rendered_ans

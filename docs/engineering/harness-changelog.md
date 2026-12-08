@@ -30,3 +30,8 @@
 
 ### v0.1（2026-12-04）· M0/M1 基础 TDD 规范
 - 建立 6 篇模块化设计文档 + 12 个 Golden Cases（L1/L2/L3 零 Token 测试 + L4 真实 Gemini 评测）+ 动态终端演示 GIF 录制脚本。
+
+## 2026-12-08 · Purging Domain Literals & Externalizing Prompts (`M2-00d`)
+- **Symptom / Pitfall**: M1 deterministic fallbacks hardcoded e-commerce demo literals (`华东/华北`, `ads_traffic_dau_d`, `dwd_trade_orders_d`, `ods_raw.`, inline `bl_ods`/`bl_phone`) and inline LLM prompt f-strings inside a 1,139-line `graph.py`.
+- **Root Cause**: Test-fitting during M1 rapid prototyping + missing L1 AST check for domain leakage into the generic `oda-agent` kernel.
+- **Pushed Down to Layer**: **L1 Unit AST Gate** (`test_oda_agent_contains_no_hardcoded_data_pool_business_literals` & `test_prompt_templates_exist_and_render_cleanly` in `tests/unit/test_architecture_boundaries.py`), plus extracting `compiler.py` and versioned `prompts/*.md` templates + dynamic `hub_client.list_blacklists()` + `SkillRegistryPort` wiring.
