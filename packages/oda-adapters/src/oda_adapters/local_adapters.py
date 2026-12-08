@@ -108,3 +108,57 @@ class MockMySqlCatalogAdapter:
             ],
             row_count_est=50000,
         )
+
+
+class LocalFilesystemSkillAdapter:
+    """Progressive-disclosure SKILL.md loader (implements SkillRegistryPort)."""
+
+    def __init__(self, skills_dir: str | Path) -> None:
+        self.skills_dir = Path(skills_dir)
+
+    @staticmethod
+    def _parse_frontmatter(text: str) -> dict[str, str]:
+        meta: dict[str, str] = {}
+        lines = text.splitlines()
+        if not lines or lines[0].strip() != "---":
+            return meta
+        for line in lines[1:]:
+            if line.strip() == "---":
+                break
+            if ":" in line:
+                k, v = line.split(":", 1)
+                meta[k.strip()] = v.strip().strip('"').strip("'")
+        return meta
+
+    def list_skill_summaries(self) -> list[dict[str, str]]:
+        if not self.skills_dir.exists():
+            return []
+        summaries: list[dict[str, str]] = []
+        for skill_md in sorted(self.skills_dir.glob("*/SKILL.md")):
+            meta = self._parse_frontmatter(skill_md.read_text(encoding="utf-8"))
+            skill_id = meta.get("name") or skill_md.parent.name
+            summaries.append(
+                {
+                    "skill_id": skill_id,
+                    "name": skill_id,
+                    "description": meta.get("description", ""),
+                    "triggers": meta.get("triggers", ""),
+                }
+            )
+        return summaries
+
+    def match_skills(self, query: str) -> list[dict[str, str]]:
+        q_lower = query.lower()
+        matched: list[dict[str, str]] = []
+        for item in self.list_skill_summaries():
+            tokens = [t.strip().lower() for t in item.get("triggers", "").split(",") if t.strip()]
+            if any(tok in q_lower for tok in tokens):
+                matched.append(item)
+        return matched
+
+    def load_skill(self, skill_id: str) -> str:
+        safe_id = Path(skill_id).name
+        target = self.skills_dir / safe_id / "SKILL.md"
+        if not target.exists():
+            raise FileNotFoundError(f"Skill '{safe_id}' not found under {self.skills_dir}")
+        return target.read_text(encoding="utf-8")

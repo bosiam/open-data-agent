@@ -6,6 +6,24 @@
 
 ![Open Data Agent Live Verification](docs/assets/demo-verification.gif)
 
+<details>
+<summary>▶ Scene Demo 1: Quantitative Agent &amp; Skill Evaluation (Recall@K / Accuracy / Badcase Log) + stdio MCP Server</summary>
+
+![Quantitative Eval & MCP Demo](docs/assets/demo-quant-eval.gif)
+
+</details>
+
+<details>
+<summary>▶ Scene Demo 2: Safe MySQL → ClickHouse Ingestion (Plaintext Secret Redaction / L4 Stripping) + Staged Domain-Owner Loop</summary>
+
+![Safe Ingestion & Staged Approval Demo](docs/assets/demo-ingestion-and-staged.gif)
+
+</details>
+
+## Architecture Overview (Dual-Plane + Pull/Push Lineage)
+
+![Open Data Agent Architecture](docs/assets/architecture.svg)
+
 ## Core Highlights
 
 - **Dual-Plane Architecture (Control Hub + Execution SPI)**:
@@ -25,17 +43,23 @@ cd open-data-agent
 cp .env.example .env
 # Fill in GEMINI_API_KEY (default: gemini-3.5-flash-lite), OPENAI_API_KEY, DASHSCOPE_API_KEY, or OLLAMA_BASE_URL
 
-# 1. Run deterministic L1/L2/L3 test suite (40 tests, 0 LLM tokens)
+# 1. Run deterministic L1/L2/L3 test suite (42 tests, 0 LLM tokens)
 uv sync --dev
 uv run pytest -v
 
-# 2. Start interactive CLI chat (auto-seeds local demo_warehouse.db)
+# 2. Run quantitative Agent & Skill evaluation (Recall@K / Accuracy / Guardrails + Badcase Report)
+uv run python tests/evals/run_quant_eval.py --write-report docs/engineering/eval-report.md
+
+# 3. Launch stdio MCP Server for AI CLI tools (Claude Code / Codex / Cursor)
+uv run python scripts/oda_mcp_server.py
+
+# 4. Start interactive CLI chat (auto-seeds local demo_warehouse.db)
 uv run python scripts/oda_cli.py chat --provider gemini
 
-# 3. Or launch FastAPI Gateway + Swagger UI (http://127.0.0.1:8000/docs)
+# 5. Or launch FastAPI Gateway + Swagger UI (http://127.0.0.1:8000/docs)
 uv run --with uvicorn python scripts/oda_cli.py serve --provider gemini
 
-# 4. Run L4 live Gemini evaluation suite (8 open-ended/i18n/multi-turn/security cases)
+# 6. Run L4 live Gemini evaluation suite (8 open-ended/i18n/multi-turn/security cases)
 uv run python tests/evals/run_live_eval.py
 ```
 
@@ -44,9 +68,16 @@ uv run python tests/evals/run_live_eval.py
 | Test Layer | Scope | Result |
 |---|---|---|
 | **L1 Unit** | Fernet encryption & masking, No-Delete SQL AST, Blacklist, MySQL→ClickHouse DDL mapping, AST architecture boundaries | ✅ **9/9 PASSED** (0 tokens) |
-| **L2 SPI Contract** | `YamlFileHubRepository` dual-table isolation & `drift_warning`, No-Delete, SoD, `QueryPort`, `IngestionPort` | ✅ **7/7 PASSED** (0 tokens) |
+| **L2 SPI Contract** | `YamlFileHubRepository` dual-table isolation & `drift_warning`, No-Delete, SoD, `SkillRegistryPort`, `OdaMcpServer` | ✅ **9/9 PASSED** (0 tokens) |
 | **L3 Graph & API** | All **12 Golden Cases (`GC-01`–`GC-12`)** + MySQL→CK ingestion + `sql_only` + staged domain-owner loop + inline ECharts + FastAPI Gateway | ✅ **24/24 PASSED** (0 tokens) |
+| **Quantitative Eval** | `Context Recall@K` (100%, 0 leaks), SQL/Route Accuracy (100%), Guardrail Recall (100%), Skill Routing (100%) + Badcase Log ([eval-report.md](docs/engineering/eval-report.md)) | ✅ **15/15 PASSED** (0 tokens) |
 | **L4 Live LLM Eval** | Live **`gemini-3.5-flash-lite`**: open-ended CN/EN queries, metric-filtered details, multi-turn follow-up, guardrails, SoD | ✅ **8/8 PASSED** |
+
+## AI-Native Engineering Discipline & Reusable Assets
+
+- **CLI Agent Workflow & 4 Hard Gates**: [AGENTS.md](AGENTS.md) (Claude Code / Codex engineering contract) + Red-First TDD + Independent Read-Only Reviewer;
+- **Traceable Acceptance & Badcase Loop**: [docs/engineering/eval-report.md](docs/engineering/eval-report.md) (quantitative metrics + `BC-01`–`BC-04` root-cause log) & [docs/engineering/harness-changelog.md](docs/engineering/harness-changelog.md);
+- **Reusable Domain Skills & MCP**: [skills/sql-quality-review/SKILL.md](skills/sql-quality-review/SKILL.md), [skills/metric-reconciliation/SKILL.md](skills/metric-reconciliation/SKILL.md), and [scripts/oda_mcp_server.py](scripts/oda_mcp_server.py) (JSON-RPC 2.0 stdio MCP).
 
 ## Scope & Roadmap
 

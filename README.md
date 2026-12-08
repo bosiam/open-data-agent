@@ -6,6 +6,24 @@
 
 ![Open Data Agent 实时验证演示](docs/assets/demo-verification.gif)
 
+<details>
+<summary>▶ 场景演示 1：Agent &amp; Skill 量化评测（Recall@K / 准确率 / Badcase 归因）+ stdio MCP 接入</summary>
+
+![Agent & Skill 量化评测与 MCP 演示](docs/assets/demo-quant-eval.gif)
+
+</details>
+
+<details>
+<summary>▶ 场景演示 2：MySQL → ClickHouse 安全数据接入（明文密码拦截脱敏 / L4 剔除）+ 分阶段域审批 Loop（Fail-Fast）</summary>
+
+![安全数据接入与分阶段域审批演示](docs/assets/demo-ingestion-and-staged.gif)
+
+</details>
+
+## 总体架构（双平面解耦 + Pull/Push 双轨血缘）
+
+![Open Data Agent 总体架构图](docs/assets/architecture.svg)
+
 ## 核心特性
 
 - **双平面解耦 + 模块化单体**：
@@ -25,17 +43,23 @@ cd open-data-agent
 cp .env.example .env
 # 填入 GEMINI_API_KEY（默认 gemini-3.5-flash-lite）/ OPENAI_API_KEY / DASHSCOPE_API_KEY 或本地 OLLAMA_BASE_URL
 
-# 1. 运行 L1/L2/L3 零 Token 确定性测试套件（共 40 项）
+# 1. 运行 L1/L2/L3 零 Token 确定性测试套件（共 42 项）
 uv sync --dev
 uv run pytest -v
 
-# 2. 启动交互式终端对话（自动生成本地 demo_warehouse.db）
+# 2. 运行 Agent & Skill 量化评测集（输出 Recall@K / 准确率 / 护栏精确率 + Badcase 归因报告）
+uv run python tests/evals/run_quant_eval.py --write-report docs/engineering/eval-report.md
+
+# 3. 启动轻量 stdio MCP Server（供 Claude Code / Codex / Cursor 等 AI CLI 直连数据池与 Skill）
+uv run python scripts/oda_mcp_server.py
+
+# 4. 启动交互式终端对话（自动生成本地 demo_warehouse.db）
 uv run python scripts/oda_cli.py chat --provider gemini
 
-# 3. 或启动 FastAPI 网关与 Swagger UI（http://127.0.0.1:8000/docs）
+# 5. 或启动 FastAPI 网关与 Swagger UI（http://127.0.0.1:8000/docs）
 uv run --with uvicorn python scripts/oda_cli.py serve --provider gemini
 
-# 4. 运行 L4 真实 Gemini 开放式评测集（中英文口语、多轮追问、明细含指标、安全与审批）
+# 6. 运行 L4 真实 Gemini 开放式评测集（中英文口语、多轮追问、明细含指标、安全与审批）
 uv run python tests/evals/run_live_eval.py
 ```
 
@@ -44,9 +68,16 @@ uv run python tests/evals/run_live_eval.py
 | 测试层级 | 覆盖范围 | 验证结果 |
 |---|---|---|
 | **L1 单元测试** | Fernet 加密脱敏、No-Delete SQL AST、黑名单、MySQL→ClickHouse DDL 映射、AST 架构边界校验 | ✅ **9/9 PASSED**（0 Token） |
-| **L2 SPI 契约** | `YamlFileHubRepository` 双表防覆盖与 `drift_warning`、禁删、SoD、`QueryPort`、`IngestionPort` | ✅ **7/7 PASSED**（0 Token） |
+| **L2 SPI 契约** | `YamlFileHubRepository` 双表防覆盖、`drift_warning`、禁删、SoD、`SkillRegistryPort`、`OdaMcpServer` | ✅ **9/9 PASSED**（0 Token） |
 | **L3 图与网关集成** | 全部 **12 个黄金验收用例（`GC-01`–`GC-12`）** + MySQL→CK 接入 + `sql_only` + 分阶段域审批 Loop + 免 BI 内嵌图表 + FastAPI 网关 | ✅ **24/24 PASSED**（0 Token） |
+| **量化评测集（Eval）** | `Context Recall@K` (100%, 0 泄漏)、SQL/路由准确率 (100%)、护栏拦截率 (100%)、Skill 路由准确率 (100%) + Badcase 归因（[eval-report.md](docs/engineering/eval-report.md)） | ✅ **15/15 PASSED**（0 Token） |
 | **L4 真实模型评测** | 真实 **`gemini-3.5-flash-lite`**：中英文口语查数、明细含指标过滤、开放式多轮追问、安全与 SoD 审批 | ✅ **8/8 PASSED** |
+
+## AI-Native 工程纪律与可复用资产沉淀
+
+- **CLI 协同规范与 4 道机器门禁**：[AGENTS_zh.md](AGENTS_zh.md)（Claude Code / Codex 自治开发契约）+ Red-First TDD + 独立只读 Reviewer 审查；
+- **可追溯验收与 Badcase 闭环**：[docs/engineering/eval-report.md](docs/engineering/eval-report.md)（量化指标 + `BC-01`~`BC-04` Badcase 根因下沉）与 [docs/engineering/harness-changelog.md](docs/engineering/harness-changelog.md)；
+- **可复用领域 Skill 与 MCP**：[skills/sql-quality-review/SKILL.md](skills/sql-quality-review/SKILL.md)（粒度/去重/分区审查）、[skills/metric-reconciliation/SKILL.md](skills/metric-reconciliation/SKILL.md)（看板与底层口径对账）、[scripts/oda_mcp_server.py](scripts/oda_mcp_server.py)（JSON-RPC 2.0 stdio MCP）。
 
 ## 版本边界与路线图
 

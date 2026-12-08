@@ -55,6 +55,15 @@
       ]
     },
     {
+      "id": "M2-00c",
+      "title": "Reusable data domain SKILL.md assets, Quantitative Agent/Skill Eval Harness & stdio MCP Server",
+      "status": "passing",
+      "tests": [
+        "tests/contract/test_skills_and_mcp.py",
+        "tests/evals/run_quant_eval.py"
+      ]
+    },
+    {
       "id": "M2-01",
       "title": "Excel/CSV tabular upload auto-ingest into DuckDB/SQLite & Catalog mirror",
       "status": "todo",
