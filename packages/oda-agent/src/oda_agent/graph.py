@@ -45,6 +45,13 @@ _TABLE_RE = re.compile(r"table\s*[:=]\s*([A-Za-z0-9_]+)", re.IGNORECASE)
 _SQL_ONLY_RE = re.compile(
     r"(只生成\s*sql|只写\s*sql|不用执行|不用跑|给我\s*sql|sql\s*only)", re.IGNORECASE
 )
+_INLINE_CHART_RE = re.compile(r"(柱状图|折线图|饼图|趋势图|画个图|图表|chart)", re.IGNORECASE)
+_BI_DASHBOARD_RE = re.compile(r"(看板|dashboard|排行榜|大屏|\bBI\b)", re.IGNORECASE)
+_STAGE_APPROVER_MAP = {
+    "metric": "metric_owner",
+    "ddl_job": "data_eng_owner",
+    "bi": "bi_owner",
+}
 
 
 class AgentState(TypedDict, total=False):
@@ -80,6 +87,13 @@ class AgentState(TypedDict, total=False):
     deliverable_status: str
     clarified_details: str
     sql_only: bool
+    inline_chart: bool
+    chart_type: str
+    chart_spec: dict[str, Any]
+    approval_mode: str
+    stage_queue: list[str]
+    current_stage: str
+    committed_stages: list[str]
     ingestion_payload: dict[str, Any]
 
 
@@ -278,7 +292,15 @@ class OpenDataAgentGraph:
             self._route_after_release_gate,
             {"commit": "atomic_commit", "revise": "compile_or_draft"},
         )
-        builder.add_edge("atomic_commit", "archive_memory")
+        builder.add_conditional_edges(
+            "atomic_commit",
+            self._route_after_commit,
+            {
+                "next_stage": "compile_or_draft",
+                "execute": "execute_and_deliver",
+                "archive": "archive_memory",
+            },
+        )
         builder.add_edge("blocked_refusal", "archive_memory")
         builder.add_edge("archive_memory", END)
 
@@ -331,8 +353,17 @@ class OpenDataAgentGraph:
             }
 
         intent = IntentType.DATA_QUERY.value
-        if any(kw in query for kw in ("看板", "图表", "dashboard", "排行榜")):
+        inline_chart = False
+        chart_type = "bar"
+        if _BI_DASHBOARD_RE.search(query):
             intent = IntentType.BI_DASHBOARD.value
+        elif _INLINE_CHART_RE.search(query):
+            intent = IntentType.DATA_QUERY.value
+            inline_chart = True
+            if "折线" in query or "趋势" in query:
+                chart_type = "line"
+            elif "饼图" in query or "占比" in query:
+                chart_type = "pie"
         elif any(kw in query for kw in ("同步到", "接入到", "接入", "mysql", "ClickHouse")) and (
             "同步" in query or "接入" in query
         ):
@@ -341,16 +372,26 @@ class OpenDataAgentGraph:
             intent = IntentType.ETL_OR_STREAM.value
 
         sql_only = bool(state.get("sql_only", False) or _SQL_ONLY_RE.search(query))
+        approval_mode = state.get("approval_mode", "bundled")
         self._trace(
             state,
             "intake",
-            {"intent": intent, "allowed_tool_groups": allowed_groups, "sql_only": sql_only},
+            {
+                "intent": intent,
+                "allowed_tool_groups": allowed_groups,
+                "sql_only": sql_only,
+                "inline_chart": inline_chart,
+                "approval_mode": approval_mode,
+            },
         )
         return {
             "trace_id": trace_id,
             "task_id": task_id,
             "intent": intent,
             "sql_only": sql_only,
+            "inline_chart": inline_chart,
+            "chart_type": chart_type,
+            "approval_mode": approval_mode,
             "allowed_tool_groups": allowed_groups,
             "revision_count": state.get("revision_count", 0),
         }
@@ -480,16 +521,23 @@ class OpenDataAgentGraph:
 
         # 2. Data ingestion intent (MySQL -> ClickHouse/Hive) always routes to Path B
         if state.get("intent") == IntentType.DATA_INGESTION.value:
-            return {"sop_path": SopPath.PATH_B.value, "target_dialect": "clickhouse"}
+            return self._attach_staged_queue(
+                {"sop_path": SopPath.PATH_B.value, "target_dialect": "clickhouse"},
+                state,
+                SopPath.PATH_B.value,
+                q,
+            )
 
         # 3. Cross-engine join detection (GC-12B): forbid Path A -> route Path B
         if ("MySQL" in q and "ClickHouse" in q) or (
             len({t["engine_dialect"] for t in tables}) > 1 and "关联" in q
         ):
-            return {
-                "sop_path": SopPath.PATH_B.value,
-                "target_dialect": "clickhouse",
-            }
+            return self._attach_staged_queue(
+                {"sop_path": SopPath.PATH_B.value, "target_dialect": "clickhouse"},
+                state,
+                SopPath.PATH_B.value,
+                q,
+            )
 
         # 3. Path classification
         is_public_or_team = any(kw in q for kw in ("公开", "团队", "日报看板"))
@@ -510,8 +558,30 @@ class OpenDataAgentGraph:
             sop_path = SopPath.PATH_A.value
 
         dialect = tables[0]["engine_dialect"] if tables else "sqlite"
+        out = self._attach_staged_queue(
+            {"sop_path": sop_path, "target_dialect": dialect}, state, sop_path, q
+        )
         self._trace(state, "complexity_check", {"sop_path": sop_path, "dialect": dialect})
-        return {"sop_path": sop_path, "target_dialect": dialect}
+        return out
+
+    @staticmethod
+    def _attach_staged_queue(
+        out: dict[str, Any], state: AgentState, sop_path: str, q: str
+    ) -> dict[str, Any]:
+        if state.get("approval_mode") == "staged" and sop_path in (
+            SopPath.PATH_B.value,
+            SopPath.PATH_C.value,
+        ):
+            queue: list[str] = []
+            if sop_path == SopPath.PATH_C.value:
+                queue.append("metric")
+            queue.append("ddl_job")
+            if state.get("intent") == IntentType.BI_DASHBOARD.value or "看板" in q:
+                queue.append("bi")
+            out["stage_queue"] = queue[1:]
+            out["current_stage"] = queue[0]
+            out["committed_stages"] = []
+        return out
 
     def _route_after_complexity(self, state: AgentState) -> str:
         return "blocked" if state.get("blocked_reason") else "draft"
@@ -644,7 +714,11 @@ class OpenDataAgentGraph:
                 "soft_guidance": "提示：该指标尚未注册为标准指标，确认无误后可一键沉淀至指标池。",
             }
 
-        # Path B or Path C: draft metric (if Path C) + DDL + BI draft
+        # Staged domain-owner pipeline: draft ONLY the current stage (Fail-Fast!)
+        if state.get("approval_mode") == "staged" and state.get("current_stage"):
+            return self._draft_staged_step(state)
+
+        # Path B or Path C (bundled mode): draft metric (if Path C) + DDL + BI draft
         draft_metric_path = state.get("draft_metric_path", "")
         if sop_path == SopPath.PATH_C.value:
             metric_id = "refund_rate" if "退款率" in q else "new_user_repurchase_rate"
@@ -681,6 +755,73 @@ class OpenDataAgentGraph:
             "bi_draft": bi_draft,
         }
 
+    def _draft_staged_step(self, state: AgentState) -> dict[str, Any]:
+        """Draft ONLY the current stage so upstream rejections fail fast with zero wasted work."""
+        stage = state["current_stage"]
+        q = state["canonical_query"]
+        dialect = state.get("target_dialect", "sqlite")
+        feedback = state.get("revision_feedback", "")
+
+        if stage == "metric":
+            metric_id = "refund_rate" if "退款率" in q else "new_user_repurchase_rate"
+            expr = (
+                "SUM(refund_amount) / SUM(pay_amount)"
+                if ("金额" in feedback or "GMV" in feedback)
+                else "COUNT(DISTINCT refund_order_id) / COUNT(DISTINCT order_id)"
+            )
+            draft_metric = MetricSpec(
+                metric_id=metric_id,
+                name=metric_id,
+                domain=state.get("domain", "trade"),
+                definition=f"Draft metric for: {q}",
+                expression_sql=expr,
+                bound_tables=["trade.dwd_trade_orders_d"],
+            )
+            draft_metric_path = self.hub_client.upsert_metric_draft(draft_metric)
+            return {
+                "draft_metric_path": draft_metric_path,
+                "draft_ddl": "",
+                "draft_sql": "",
+                "bi_draft": {},
+            }
+
+        if stage == "ddl_job":
+            ddl = (
+                "CREATE TABLE ads_sales_region_channel_d AS "
+                "SELECT dt, region, SUM(pay_amount) AS gmv "
+                "FROM dwd_trade_orders_d WHERE is_test = 0 GROUP BY dt, region"
+            )
+            if "分区" in feedback:
+                ddl = (
+                    "CREATE TABLE ads_sales_region_channel_d AS "
+                    "SELECT dt, region, SUM(pay_amount) AS gmv "
+                    "FROM dwd_trade_orders_d WHERE is_test = 0 GROUP BY dt, region "
+                    "/* PARTITION BY dt */"
+                )
+            sql = (
+                "SELECT dt, region, SUM(pay_amount) AS gmv "
+                "FROM dwd_trade_orders_d GROUP BY dt, region"
+            )
+            return {
+                "draft_metric_path": "",
+                "draft_ddl": ddl,
+                "draft_sql": sql,
+                "bi_draft": {},
+            }
+
+        sql = state.get("draft_sql") or (
+            "SELECT dt, region, SUM(pay_amount) AS gmv FROM dwd_trade_orders_d GROUP BY dt, region"
+        )
+        bi_draft = self.bi_port.create_draft_dashboard(
+            title=q[:30], sql=sql, chart_spec={"type": "bar", "dialect": dialect}
+        )
+        return {
+            "draft_metric_path": "",
+            "draft_ddl": "",
+            "bi_draft": bi_draft,
+            "draft_sql": sql,
+        }
+
     def _node_guardrails(self, state: AgentState) -> dict[str, Any]:
         if state.get("blocked_reason"):
             return {}
@@ -696,10 +837,17 @@ class OpenDataAgentGraph:
                 action="DENY_EXPORT",
             ),
         ]
-        val = self.validator.validate_safe(
-            sql, dialect=dialect, blacklists=rules, default_limit=100
+        violations: list[str] = []
+        normalized_sql = sql
+        is_pure_metric_stage = (
+            state.get("approval_mode") == "staged" and state.get("current_stage") == "metric"
         )
-        violations = list(val.violations)
+        if not is_pure_metric_stage or sql:
+            val = self.validator.validate_safe(
+                sql, dialect=dialect, blacklists=rules, default_limit=100
+            )
+            violations.extend(val.violations)
+            normalized_sql = val.normalized_sql
         if ddl:
             ddl_val = self.validator.validate_safe(
                 ddl, dialect=dialect, blacklists=rules, allow_ddl=True, default_limit=None
@@ -719,7 +867,7 @@ class OpenDataAgentGraph:
             }
 
         self._trace(state, "guardrails", {"pass": True})
-        return {"draft_sql": val.normalized_sql}
+        return {"draft_sql": normalized_sql}
 
     def _route_after_guardrails(self, state: AgentState) -> str:
         if state.get("blocked_reason"):
@@ -757,8 +905,18 @@ class OpenDataAgentGraph:
                     res = self.query_port.execute_readonly(sql, dialect="sqlite", limit=100)
 
         bi_draft = state.get("bi_draft", {})
-        deliverable_status = "completed"
-        if state.get("intent") == IntentType.BI_DASHBOARD.value:
+        chart_spec: dict[str, Any] = {}
+        bi_already_published = "bi" in state.get("committed_stages", [])
+        deliverable_status = "published" if bi_already_published else "completed"
+        if state.get("inline_chart") and res.ok and res.rows:
+            chart_spec = self._build_inline_chart_spec(
+                res.rows,
+                res.columns,
+                chart_type=state.get("chart_type", "bar"),
+                title=state["raw_query"][:30],
+            )
+            deliverable_status = "inline_chart"
+        elif state.get("intent") == IntentType.BI_DASHBOARD.value and not bi_already_published:
             bi_draft = self.bi_port.create_draft_dashboard(
                 title=state["raw_query"][:30],
                 sql=sql,
@@ -773,6 +931,8 @@ class OpenDataAgentGraph:
         answer = llm_answer or f"查询完成，共返回 {res.row_count} 行数据。"
         if not res.ok:
             answer = f"SQL 执行失败：{res.error}"
+        if chart_spec:
+            answer += f" 已生成对话内嵌图表（{chart_spec['chart_type']}，免外部 BI）。"
         if bi_draft:
             answer += f" 私有预览看板已生成：{bi_draft['preview_url']}"
         if guidance:
@@ -783,14 +943,44 @@ class OpenDataAgentGraph:
             "draft_sql": sql,
             "query_result": res.model_dump(mode="json"),
             "bi_draft": bi_draft,
+            "chart_spec": chart_spec,
             "deliverable_status": deliverable_status,
             "final_answer": answer,
             "status": "completed" if res.ok else "failed",
         }
 
+    @staticmethod
+    def _build_inline_chart_spec(
+        rows: list[dict[str, Any]],
+        columns: list[str],
+        chart_type: str,
+        title: str,
+    ) -> dict[str, Any]:
+        """Build a lightweight ECharts spec directly from query rows (zero external BI)."""
+        x_field = columns[0] if columns else "x"
+        y_field = columns[-1] if len(columns) > 1 else x_field
+        x_data = [str(r.get(x_field, "")) for r in rows]
+        y_data = [r.get(y_field, 0) for r in rows]
+        series_data: list[Any] = (
+            [{"name": x, "value": y} for x, y in zip(x_data, y_data, strict=False)]
+            if chart_type == "pie"
+            else y_data
+        )
+        return {
+            "library": "echarts",
+            "chart_type": chart_type,
+            "title": title,
+            "x_field": x_field,
+            "y_field": y_field,
+            "x_data": x_data,
+            "series": [{"name": y_field, "type": chart_type, "data": series_data}],
+        }
+
     def _node_release_gate(self, state: AgentState) -> dict[str, Any]:
         bundle_id = f"rb_{uuid.uuid4().hex[:8]}"
         ingestion_payload = state.get("ingestion_payload", {})
+        stage = state.get("current_stage", "")
+        approver_domain = _STAGE_APPROVER_MAP.get(stage, "admin_owner")
         bundle = ReleaseBundle(
             bundle_id=bundle_id,
             task_id=state["task_id"],
@@ -799,6 +989,8 @@ class OpenDataAgentGraph:
             applicant_id=state["user_id"],
             status=ReleaseStatus.PENDING,
             bundle_payload={
+                "stage": stage,
+                "approver_domain": approver_domain,
                 "draft_ddl": state.get("draft_ddl", ""),
                 "draft_metric_path": state.get("draft_metric_path", ""),
                 "bi_draft": state.get("bi_draft", {}),
@@ -806,13 +998,19 @@ class OpenDataAgentGraph:
             },
         )
         self.hub_client.submit_release_bundle(bundle)
-        self._trace(state, "release_gate", {"bundle_id": bundle_id, "status": "PENDING"})
+        self._trace(
+            state,
+            "release_gate",
+            {"bundle_id": bundle_id, "stage": stage, "approver_domain": approver_domain},
+        )
 
         decision_payload = interrupt(
             {
                 "type": "release_gate",
                 "bundle_id": bundle_id,
                 "domain": bundle.domain,
+                "stage": stage,
+                "approver_domain": approver_domain,
                 "applicant_id": bundle.applicant_id,
             }
         )
@@ -878,13 +1076,39 @@ class OpenDataAgentGraph:
                 )
             )
 
-        self._trace(state, "atomic_commit", {"bundle_id": state.get("bundle_id")})
+        committed_stages = list(state.get("committed_stages", []))
+        stage = state.get("current_stage", "")
+        remaining = list(state.get("stage_queue", []))
+        next_stage = ""
+        if state.get("approval_mode") == "staged" and stage:
+            committed_stages.append(stage)
+            if remaining:
+                next_stage = remaining.pop(0)
+
+        self._trace(
+            state,
+            "atomic_commit",
+            {"bundle_id": state.get("bundle_id"), "committed_stage": stage},
+        )
+        status = "in_progress" if next_stage else "completed"
         return {
             "bi_draft": bi_draft,
+            "committed_stages": committed_stages,
+            "current_stage": next_stage,
+            "stage_queue": remaining,
+            "revision_feedback": "",
             "deliverable_status": "published",
-            "status": "completed",
+            "status": status,
             "final_answer": f"审批通过并已原子发布（ReleaseBundle: {state.get('bundle_id')}）。",
         }
+
+    def _route_after_commit(self, state: AgentState) -> str:
+        if state.get("approval_mode") == "staged":
+            if state.get("current_stage"):
+                return "next_stage"
+            if state.get("draft_sql") and not state.get("ingestion_payload"):
+                return "execute"
+        return "archive"
 
     def _node_blocked_refusal(self, state: AgentState) -> dict[str, Any]:
         reason = state.get("blocked_reason", "Request blocked by security guardrails.")

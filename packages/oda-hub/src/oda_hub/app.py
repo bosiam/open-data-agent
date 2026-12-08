@@ -6,7 +6,7 @@ import os
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
 from langgraph.types import Command
@@ -48,6 +48,7 @@ class ChatRequest(BaseModel):
     user_id: str = "u_user_1"
     user_role: UserRole = UserRole.USER
     sql_only: bool = False
+    approval_mode: Literal["bundled", "staged"] = "bundled"
     resume_clarify: str | None = None
 
 
@@ -62,6 +63,7 @@ class ChatResponse(BaseModel):
     answer: str = ""
     interrupt: dict[str, Any] | None = None
     bi_draft: dict[str, Any] = Field(default_factory=dict)
+    chart_spec: dict[str, Any] = Field(default_factory=dict)
     llm_mode: str = "deterministic"
 
 
@@ -156,6 +158,7 @@ def create_app(runtime: GatewayRuntime | None = None) -> FastAPI:
                     "user_id": req.user_id,
                     "user_role": req.user_role.value,
                     "sql_only": req.sql_only,
+                    "approval_mode": req.approval_mode,
                     "raw_query": req.query,
                 },
                 config=cfg,
@@ -184,6 +187,7 @@ def create_app(runtime: GatewayRuntime | None = None) -> FastAPI:
             row_count=qres.get("row_count", 0),
             answer=out.get("final_answer", ""),
             bi_draft=out.get("bi_draft", {}),
+            chart_spec=out.get("chart_spec", {}),
             llm_mode=runtime.llm_mode,
         )
 
@@ -213,13 +217,24 @@ def create_app(runtime: GatewayRuntime | None = None) -> FastAPI:
             ),
             config={"configurable": {"thread_id": updated.thread_id}},
         )
+        interrupt_payload = (
+            resumed["__interrupt__"][0].value if resumed.get("__interrupt__") else None
+        )
+        graph_status = (
+            "awaiting_input"
+            if interrupt_payload is not None
+            else resumed.get("status", "completed")
+        )
+        answer = (
+            f"流程已推进并挂起等待下一阶段审批：{interrupt_payload}"
+            if interrupt_payload is not None
+            else resumed.get("final_answer", "")
+        )
         return {
             "bundle": updated.model_dump(mode="json"),
-            "graph_status": resumed.get("status", "awaiting_input"),
-            "answer": resumed.get("final_answer", ""),
-            "interrupt": (
-                resumed["__interrupt__"][0].value if resumed.get("__interrupt__") else None
-            ),
+            "graph_status": graph_status,
+            "answer": answer,
+            "interrupt": interrupt_payload,
         }
 
     return app

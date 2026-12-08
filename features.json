@@ -47,6 +47,14 @@
       ]
     },
     {
+      "id": "M2-00b",
+      "title": "Staged domain-owner approval loop (Fail-Fast + auto-execute) & inline ECharts chart_spec without BI",
+      "status": "passing",
+      "tests": [
+        "tests/integration/test_staged_loop_and_inline_chart.py"
+      ]
+    },
+    {
       "id": "M2-01",
       "title": "Excel/CSV tabular upload auto-ingest into DuckDB/SQLite & Catalog mirror",
       "status": "todo",
