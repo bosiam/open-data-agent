@@ -25,52 +25,49 @@
 
 ## 1.3 总体架构：双平面解耦（控制面 + 执行面）与模块化单体
 
-系统针对**垂直数据团队（单组织、多会话）**场景设计，采用 **控制面/执行面双平面解耦** + **Modular Monolith（模块化单体）** 架构：
+系统采用 **控制面 / 执行面双平面解耦** + **Modular Monolith（模块化单体）** 架构：
 
-- **控制与上下文面（`oda-hub`）**：统一汇聚表目录、血缘、指标口径、个人/组织记忆、会话、LLM 配置、黑名单与 `Release Bundle` 审批单；
-- **数据与执行面（Skills → SPI Adapters）**：Agent 通过标准化的 **领域 Skill**（如 `query_skill`、`ingestion_skill`、`batch_job_skill`、`stream_job_skill`、`bi_skill`）调用底层可插拔 **SPI Adapter**，直接与数仓查询引擎、异构数据同步引擎、离线批处理/调度系统、实时流计算引擎和 BI 看板交互，并将执行结果、新资产草稿与血缘回流上报至 `oda-hub`。
+- **控制与上下文面（`oda-hub`）**：统一纳管数据源、双表目录、血缘、指标口径、记忆、会话、LLM 配置、黑名单与 `Release Bundle` 审批单；
+- **数据与执行面（Skills → SPI Adapters）**：Agent 调用领域 Skill（纯执行层，不耦合后台存储），经可插拔 SPI Adapter 直连数仓、同步引擎、批/流计算、调度与 BI 系统；
+- **血缘与资产双轨回流**：
+  - **设计态回流**：由 `oda-agent` 在交付/发布节点将新指标草案、SQL 资产及静态解析血缘写回 `oda-hub`；
+  - **运行态上报**：生产环境离线/实时作业的真实血缘与物理元数据，由**外部系统通过 OpenLineage 埋点或定时同步**主动上报至 `oda-hub`。
 
 ```mermaid
 flowchart TB
-    PORTAL["接入层: User Portal / Release Workbench / Admin Console / OpenAPI / 可选 MCP"]
-    AGENT["oda-agent 包 (LangGraph 编排内核): StateGraph(A/B/C) / Subgraphs / interrupt+Command"]
+    USER["接入层：Portal / CLI / OpenAPI"]
 
-    subgraph CTRL["控制与上下文面 (Control & Context Plane)"]
-        CLIENT["HubClient 边界: InProcessHubClient(MVP) | HttpHubClient(拆分部署)"]
-        HUB["oda-hub 包 (统一后台数据池): 数据源与目录双表 / 血缘 / 指标 / 记忆 / 会话与LLM / 黑名单与审批"]
-        INGEST["三路汇聚: 1.后台人工CRUD与Excel上传 | 2.外部OpenAPI上报 | 3.Agent执行回流"]
+    AGENT["oda-agent 编排内核\nLangGraph StateGraph + Skills"]
+    HUB["oda-hub 控制与上下文面\n数据源 · 目录双表 · 指标 · 血缘 · 审批 · LLM"]
+    SPI["oda-adapters（SPI 适配层）\nQuery · Ingestion · Batch · Stream · BI"]
+
+    subgraph EXT["外部数据系统（平台之外）"]
+        direction LR
+        DW["业务库 & 数据仓库"]
+        COMP["数据同步 & 批流 & 调度"]
+        BI["BI 看板"]
     end
 
-    subgraph EXEC["数据与执行面 (Data & Execution Plane)"]
-        SKILLS["执行 Skills: query_skill / ingestion_skill / batch_job_skill / stream_job_skill / bi_skill"]
-        SPI["SPI 适配器层 (oda-adapters): QueryPort&SandboxPort | IngestionPort | BatchComputePort&SchedulerPort | StreamComputePort | BIPort"]
-        EXT["外部数据系统: 业务库&数仓 / 数据同步引擎 / 离线批处理与调度 / 实时流计算 / BI看板"]
-    end
-
-    PORTAL --> AGENT
-    PORTAL --> HUB
-    AGENT -- "上下文召回 / 草稿与血缘回流 / 审批挂起" --> CLIENT
-    CLIENT --> HUB
-    INGEST --> HUB
-    AGENT -- "直接调用执行 Skill" --> SKILLS
-    SKILLS --> SPI
+    USER --> AGENT
+    USER --> HUB
+    AGENT <-->|"HubClient (InProcess / HTTP)\n召回 · 草稿与静态血缘 · 审批"| HUB
+    AGENT --> SPI
     SPI --> EXT
-    SKILLS -. "执行结果与血缘回流" .-> CLIENT
+    HUB <.-|"OpenLineage 埋点 / 元数据同步"| EXT
 ```
 
 ### 为什么采用 Modular Monolith + 双实现 `HubClient`？
 
-1. **代码物理分离，随时可拆**：`oda-agent` 与 `oda-hub` 作为两个独立 Python 包存在，**强制禁止 `oda-agent` 直接 `import` `oda-hub` 的 ORM 模型或数据库会话**，确保控制面交互严格走契约接口。
+1. **代码物理分离，随时可拆**：`oda-agent` 与 `oda-hub` 作为两个独立 Python 包存在，**强制禁止 `oda-agent` 直接 `import` `oda-hub` 的 ORM 模型或数据库会话**（由 AST 架构测试硬拦截），确保控制面交互严格走契约接口。
 2. **MVP 单进程轻装上阵**：MVP 阶段注入 `InProcessHubClient`（同进程直调 Service，零网络延迟、堆栈清晰易调试）；后期需要独立扩缩 Agent Worker 与后台服务时，仅通过环境变量 `ODA_HUB_CLIENT_MODE=http` 切换为 `HttpHubClient`，业务代码零改动。
 3. **对外协议统一**：`oda-hub` 同一套 Service 层同时暴露为 **FastAPI REST OpenAPI**（给前端与外部上报）及可选 **MCP Endpoint**（给外部 Agent 生态），共享同一份鉴权与黑名单校验。
 
 ---
 
-## 1.4 业务分组标签（`domain`）与单组织多会话边界
+## 1.4 多会话与可选业务分组标签（`domain`）
 
-Data Agent 本身属于**垂直数据工具**（服务单一企业的数据团队与业务方），因此架构上**主动去冗余**：
-- **不做多租户（`tenant_id`）软隔离**：不引入租户配额计费、跨租户硬隔离与全表 `tenant_id` 注入，大幅降低表结构、SQL 改写与检索复杂度；保留完整的**多会话（`session_id` / `thread_id`）并发与持久化**支持。
-- **`domain` 定位为可选业务分组标签（默认 `"default"`）**：例如 `trade`、`user`、`product`、`traffic`、`supply_chain`，仅用于**资产分类展示、上下文召回软优先过滤、以及可选的审批路由归属**，不作为强权限隔离墙；单团队或小规模场景可直接全部归入 `"default"`。
+- **多用户多会话并发**：通过 `session_id`（用户对话窗口）与 `thread_id`（LangGraph 执行线程）实现多会话隔离与 SQLite/Postgres 断点持久化，支持跨会话并发执行与审批挂起恢复。
+- **可选业务分组标签（`domain`，默认 `"default"`）**：例如 `trade`、`user`、`product`、`traffic`、`supply_chain`，用于**资产分类展示、上下文召回软优先过滤、以及可选的审批路由归属**；单团队或小规模场景可直接全部归入 `"default"`。
 
 ---
 
