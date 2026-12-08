@@ -70,7 +70,7 @@ open-data-agent/
 ├── AGENTS.md / AGENTS_zh.md           # AI-Native 自治开发地图（<100 行，中英自动同步）
 ├── features.json                      # 单切片进度表（跨会话交班防失忆）
 ├── LICENSE                            # Apache-2.0
-├── README.md / README_zh.md           # 英文主文档 / 中文文档
+├── README.md / README_en.md           # 中文主文档 / 英文文档
 ├── CONTRIBUTING.md / SECURITY.md      # 贡献与自定义 Adapter 指南 / 安全漏洞披露策略
 ├── pyproject.toml                     # uv 4 包 Workspace / ruff (含 Bandit S & C901) / mypy / pytest
 ├── .env.example                       # 环境变量模板（含 ODA_MASTER_KEY / Gemini / Langfuse）

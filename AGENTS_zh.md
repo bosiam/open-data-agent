@@ -27,7 +27,7 @@ uv run python tests/evals/run_live_eval.py   # L4 真实模型评测（改动 Ag
 3. **零密钥入库**：严禁提交 `.env`、真实 API Key 或数据库明文密码。
 4. **2 次失败熔断法则**：同一 Bug 连续修复 2 次仍未通过，立即停止堆补丁——`git reset --hard` 回滚至上一个绿灯提交，定位根因后干净重来。
 5. **Harness 复利沉淀**：每次踩坑或重复错误必须下沉到更低一层的机器约束（API → Lint/AST → 测试），并记录至 `docs/engineering/harness-changelog.md`。
-6. **跨文档与中英文自动同步**：修改任意文档后，必同步巡检所有兄弟文档一致性，并**自动同步中英文配对文档**（`AGENTS.md` ↔ `AGENTS_zh.md`、`README.md` ↔ `README_zh.md`）。
+6. **跨文档与中英文自动同步**：修改任意文档后，必同步巡检所有兄弟文档一致性，并**自动同步中英文配对文档**（`AGENTS.md` ↔ `AGENTS_zh.md`、`README.md` ↔ `README_en.md`）。
 
 ## 4. 免人工看代码 · 5 步自治交付循环
 1. **切片与验收契约**：提出 1 个垂直切片 + 3~5 条可执行验收断言（含至少 1 条负向安全断言），由人类拍板（1 分钟）。
