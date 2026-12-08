@@ -147,6 +147,18 @@ class LineageEdge(BaseModel):
     edge_type: str = "batch_etl"
 
 
+class JobSpec(BaseModel):
+    job_id: str
+    job_name: str
+    job_type: str = "batch_etl"  # "batch_etl" | "stream_flink" | "ingestion_sync"
+    source_urns: list[str] = Field(default_factory=list)
+    target_urns: list[str] = Field(default_factory=list)
+    schedule_cron: str = "0 2 * * *"
+    external_job_ref: str = ""
+    owner: str = "data-team"
+    status: str = "online"
+
+
 class BlacklistRule(BaseModel):
     rule_id: str
     domain: str = "default"

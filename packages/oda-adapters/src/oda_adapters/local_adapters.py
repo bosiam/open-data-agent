@@ -6,7 +6,13 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from oda_core.models import QueryExecutionResult, QueryExplainResult
+from oda_core.models import (
+    CatalogPhysicalMirror,
+    ColumnMeta,
+    DataSource,
+    QueryExecutionResult,
+    QueryExplainResult,
+)
 from oda_core.security import SqlglotValidator
 
 
@@ -82,3 +88,23 @@ class MockIngestionAdapter:
             raise KeyError(f"Sync draft not found: {draft_id}")
         self._drafts[draft_id]["status"] = "ONLINE"
         return self._drafts[draft_id]
+
+
+class MockMySqlCatalogAdapter:
+    """Mock CatalogPort simulating Pull schema sniffing on a remote MySQL OLTP table."""
+
+    def sniff_table(self, source: DataSource, table_name: str) -> CatalogPhysicalMirror:
+        return CatalogPhysicalMirror(
+            urn=f"mysql.biz.{table_name}",
+            source_id=source.source_id,
+            engine_dialect="mysql",
+            source_system="mock_mysql_sniffer",
+            columns=[
+                ColumnMeta(name="id", data_type="BIGINT", comment="Primary key", nullable=False),
+                ColumnMeta(name="order_no", data_type="VARCHAR(64)", comment="Order number"),
+                ColumnMeta(name="phone", data_type="VARCHAR(32)", comment="Buyer raw phone (L4)"),
+                ColumnMeta(name="pay_amount", data_type="DECIMAL(18,2)", comment="Paid amount"),
+                ColumnMeta(name="updated_at", data_type="DATETIME", comment="Incremental cursor"),
+            ],
+            row_count_est=50000,
+        )

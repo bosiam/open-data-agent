@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from oda_core.models import BlacklistRule
-from oda_core.security import SecretCipher, SqlglotValidator
+from oda_core.models import BlacklistRule, ColumnMeta
+from oda_core.security import SecretCipher, SqlglotValidator, map_mysql_to_clickhouse_ddl
 
 
 def test_secret_cipher_roundtrip_and_mask() -> None:
@@ -72,3 +72,21 @@ def test_sqlglot_injects_limit_and_transpiles_dialects() -> None:
         write_dialect="clickhouse",
     )
     assert ck_sql
+
+
+def test_mysql_to_clickhouse_ddl_maps_types_and_strips_sensitive_columns() -> None:
+    cols = [
+        ColumnMeta(name="id", data_type="BIGINT"),
+        ColumnMeta(name="phone", data_type="VARCHAR(32)"),
+        ColumnMeta(name="pay_amount", data_type="DECIMAL(18,2)"),
+        ColumnMeta(name="updated_at", data_type="DATETIME"),
+    ]
+    rules = [BlacklistRule(rule_id="r_p", target_type="column", target_pattern="*.phone")]
+    ddl, safe_cols, stripped = map_mysql_to_clickhouse_ddl("ods.t", cols, rules)
+    assert stripped == ["phone"]
+    assert [c.data_type for c in safe_cols] == ["Int64", "Decimal(18, 2)", "DateTime"]
+    assert "MergeTree" in ddl
+    val = SqlglotValidator().validate_safe(
+        ddl, dialect="clickhouse", allow_ddl=True, default_limit=None
+    )
+    assert val.is_valid

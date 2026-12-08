@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 250" width="1120" height="250" role="img" aria-label="Three-Stage Progressive Context Disclosure">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; stroke: #30363d; stroke-width: 1.5; }
+      .title { fill: #e6edf3; font: 700 17px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .subtitle { fill: #8b949e; font: 400 12px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card-title { fill: #f0f6fc; font: 700 13.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card-sub { fill: #9ca3af; font: 400 11.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .badge { font: 700 10.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+    </style>
+    <marker id="arr-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#8b949e" />
+    </marker>
+  </defs>
+
+  <rect x="6" y="6" width="1108" height="238" rx="14" class="bg" />
+  <text x="30" y="36" class="title">三段式渐进披露（Progressive Disclosure）上下文召回漏斗</text>
+  <text x="30" y="55" class="subtitle">表级语义召回 + 列级精确捞取（严禁对列名做向量搜索）；结构化数据池为唯一事实源，黑名单实时生效</text>
+
+  <!-- Input -->
+  <rect x="30" y="82" width="196" height="136" rx="10" fill="#1f172e" stroke="#bc8cff" stroke-width="1.6" />
+  <rect x="44" y="94" width="90" height="18" rx="4" fill="#32234d" />
+  <text x="89" y="107" text-anchor="middle" class="badge" fill="#d2a8ff">输入信号</text>
+  <text x="44" y="132" class="card-title">canonical_query</text>
+  <text x="44" y="152" class="card-sub">+ 阶段 1 意图分类</text>
+  <text x="44" y="170" class="card-sub">+ 用户 domain 偏好</text>
+  <text x="44" y="198" class="badge" fill="#d2a8ff">绝对时间 · 无指代</text>
+
+  <!-- Step 1 -->
+  <rect x="262" y="82" width="256" height="136" rx="10" fill="#122033" stroke="#58a6ff" stroke-width="1.6" />
+  <rect x="276" y="94" width="128" height="18" rx="4" fill="#1f3a5f" />
+  <text x="340" y="107" text-anchor="middle" class="badge" fill="#79c0ff">阶段 1 · 粗召回 ≤2K</text>
+  <text x="276" y="132" class="card-title">白名单过滤 + 候选表</text>
+  <text x="276" y="152" class="card-sub">• 先查 active 白名单 ID（防失效项）</text>
+  <text x="276" y="170" class="card-sub">• 指标并行阈值检测（未中 0 Token）</text>
+  <text x="276" y="188" class="card-sub">• 召回 Top-K 表 + 意图门控血缘/jobs</text>
+
+  <!-- Step 2 -->
+  <rect x="554" y="82" width="256" height="136" rx="10" fill="#122033" stroke="#58a6ff" stroke-width="1.6" />
+  <rect x="568" y="94" width="136" height="18" rx="4" fill="#1f3a5f" />
+  <text x="636" y="107" text-anchor="middle" class="badge" fill="#79c0ff">阶段 2 · 精确捞列 ≤4K</text>
+  <text x="568" y="132" class="card-title">按表捞列 + 宽表裁剪</text>
+  <text x="568" y="152" class="card-sub">• ≤3 表直接跳过二次精排</text>
+  <text x="568" y="170" class="card-sub">• &gt;40 列宽表按主键/分区/指标裁剪</text>
+  <text x="568" y="188" class="card-sub">• 注入 Top-10 枚举字典 + 脱敏 3 行样例</text>
+
+  <!-- Step 3 -->
+  <rect x="846" y="82" width="244" height="136" rx="10" fill="#12241c" stroke="#3fb950" stroke-width="1.6" />
+  <rect x="860" y="94" width="144" height="18" rx="4" fill="#1b4332" />
+  <text x="932" y="107" text-anchor="middle" class="badge" fill="#7ee787">阶段 3 · 运行时 0 Token</text>
+  <text x="860" y="132" class="card-title">护栏改写与安全凭证</text>
+  <text x="860" y="152" class="card-sub">• AST 强注 LIMIT 与只读禁删拦截</text>
+  <text x="860" y="170" class="card-sub">• 黑名单表与 L3/L4 敏感列硬剔除</text>
+  <text x="860" y="188" class="card-sub">• CredentialPort 下发临时凭证</text>
+
+  <!-- Arrows -->
+  <line x1="226" y1="150" x2="258" y2="150" stroke="#8b949e" stroke-width="1.8" marker-end="url(#arr-gray)" />
+  <line x1="518" y1="150" x2="550" y2="150" stroke="#8b949e" stroke-width="1.8" marker-end="url(#arr-gray)" />
+  <line x1="810" y1="150" x2="842" y2="150" stroke="#8b949e" stroke-width="1.8" marker-end="url(#arr-gray)" />
+</svg>

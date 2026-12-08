@@ -1,0 +1,19 @@
+- job_id: job_etl_orders_daily
+  job_name: etl_ods_to_dwd_orders_daily
+  job_type: batch_etl
+  source_urns: ["ods_raw.user_orders"]
+  target_urns: ["trade.dwd_trade_orders_d"]
+  schedule_cron: "0 2 * * *"
+  external_job_ref: "dolphin_wf_1001"
+  owner: trade-owner
+  status: online
+
+- job_id: job_stream_dau_rt
+  job_name: flink_realtime_dau_agg
+  job_type: stream_flink
+  source_urns: ["kafka.app_events"]
+  target_urns: ["traffic.ads_traffic_dau_d"]
+  schedule_cron: "continuous"
+  external_job_ref: "flink_job_2001"
+  owner: traffic-owner
+  status: online

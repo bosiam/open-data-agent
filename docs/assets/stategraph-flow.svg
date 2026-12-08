@@ -1,0 +1,237 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 730" width="1180" height="730" role="img" aria-label="Open Data Agent LangGraph StateGraph Execution Flow">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; stroke: #30363d; stroke-width: 1.5; }
+      .title { fill: #e6edf3; font: 700 18px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .subtitle { fill: #8b949e; font: 400 12px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card-title { fill: #f0f6fc; font: 700 13.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card-sub { fill: #9ca3af; font: 400 11.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .badge { font: 700 10.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .edge-label { fill: #c9d1d9; font: 500 11px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .stage-label { fill: #6e7681; font: 700 11px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; letter-spacing: 0.5px; }
+    </style>
+    <marker id="arr-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#8b949e" />
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#58a6ff" />
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#3fb950" />
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d29922" />
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f85149" />
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#bc8cff" />
+    </marker>
+  </defs>
+
+  <!-- Outer Canvas -->
+  <rect x="6" y="6" width="1168" height="718" rx="14" class="bg" />
+
+  <!-- Header & Legend -->
+  <text x="32" y="36" class="title">LangGraph StateGraph · 三路径分流与分阶段推进执行总图</text>
+  <text x="32" y="56" class="subtitle">明确区分「LLM 推理」「确定性代码」「人工 interrupt」；Path A 直出免审，Path B / C 按阶段队列逐级过关（详见下方分阶段详图）</text>
+
+  <!-- Legend Pills -->
+  <rect x="768" y="20" width="90" height="22" rx="5" fill="#2d1f47" stroke="#bc8cff" stroke-width="1" />
+  <text x="813" y="35" text-anchor="middle" class="badge" fill="#d2a8ff">LLM 推理</text>
+
+  <rect x="868" y="20" width="128" height="22" rx="5" fill="#12263f" stroke="#58a6ff" stroke-width="1" />
+  <text x="932" y="35" text-anchor="middle" class="badge" fill="#79c0ff">确定性代码 (0 LLM)</text>
+
+  <rect x="1006" y="20" width="142" height="22" rx="5" fill="#2b210e" stroke="#d29922" stroke-width="1" />
+  <text x="1077" y="35" text-anchor="middle" class="badge" fill="#f2cc60">人工介入 interrupt</text>
+
+  <line x1="32" y1="68" x2="1148" y2="68" stroke="#21262d" stroke-width="1" />
+
+  <!-- ==================== STAGE 1: Intake & Context Recall ==================== -->
+  <text x="32" y="88" class="stage-label">STAGE 1 · 接入、改写、按需召回与三路径判定</text>
+
+  <!-- 1. intake -->
+  <rect x="32" y="98" width="194" height="84" rx="9" fill="#122033" stroke="#58a6ff" stroke-width="1.6" />
+  <rect x="44" y="108" width="106" height="18" rx="4" fill="#1f3a5f" />
+  <text x="97" y="121" text-anchor="middle" class="badge" fill="#79c0ff">Code · 防明文密码</text>
+  <text x="44" y="143" class="card-title">1. intake</text>
+  <text x="44" y="160" class="card-sub">意图分类 · sql_only 识别</text>
+  <text x="44" y="175" class="card-sub">双角色工具白名单裁剪</text>
+
+  <!-- 2. query_enhance -->
+  <rect x="258" y="98" width="214" height="84" rx="9" fill="#1f172e" stroke="#bc8cff" stroke-width="1.6" />
+  <rect x="270" y="108" width="76" height="18" rx="4" fill="#32234d" />
+  <text x="308" y="121" text-anchor="middle" class="badge" fill="#d2a8ff">LLM 推理</text>
+  <text x="270" y="143" class="card-title">2. query_enhance</text>
+  <text x="270" y="160" class="card-sub">多轮滑动摘要消解指代</text>
+  <text x="270" y="175" class="card-sub">绝对日期归一化（严禁猜表）</text>
+
+  <!-- Optional clarify interrupt below query_enhance -->
+  <rect x="258" y="200" width="214" height="50" rx="8" fill="#261d0d" stroke="#d29922" stroke-width="1.5" stroke-dasharray="5,3" />
+  <rect x="270" y="208" width="104" height="16" rx="4" fill="#3d2f12" />
+  <text x="322" y="220" text-anchor="middle" class="badge" fill="#f2cc60">Human interrupt</text>
+  <text x="270" y="241" class="card-sub">clarify：严重歧义向提问人追问</text>
+
+  <!-- 3. context_match -->
+  <rect x="504" y="98" width="228" height="84" rx="9" fill="#122033" stroke="#58a6ff" stroke-width="1.6" />
+  <rect x="516" y="108" width="82" height="18" rx="4" fill="#1f3a5f" />
+  <text x="557" y="121" text-anchor="middle" class="badge" fill="#79c0ff">Code · Hub</text>
+  <text x="516" y="143" class="card-title">3. context_match</text>
+  <text x="516" y="160" class="card-sub">指标阈值检测 + 表目录召回</text>
+  <text x="516" y="175" class="card-sub">黑名单剔除 · 血缘/任务按需门控</text>
+
+  <!-- 4. complexity_check -->
+  <rect x="764" y="98" width="216" height="84" rx="9" fill="#122033" stroke="#58a6ff" stroke-width="1.6" />
+  <rect x="776" y="108" width="96" height="18" rx="4" fill="#1f3a5f" />
+  <text x="824" y="121" text-anchor="middle" class="badge" fill="#79c0ff">Code · 路径规划</text>
+  <text x="776" y="143" class="card-title">4. complexity_check</text>
+  <text x="776" y="160" class="card-sub">判定 Path A / B / C 阶段队列</text>
+  <text x="776" y="175" class="card-sub">OLTP 主库保护 · 跨引擎降级</text>
+
+  <!-- Side exit: Parallel Diagnosis Subgraph -->
+  <rect x="1014" y="98" width="134" height="84" rx="9" fill="#161b22" stroke="#6e7681" stroke-width="1.4" stroke-dasharray="4,3" />
+  <rect x="1026" y="108" width="80" height="18" rx="4" fill="#21262d" />
+  <text x="1066" y="121" text-anchor="middle" class="badge" fill="#c9d1d9">只读子图</text>
+  <text x="1026" y="143" class="card-title">异动诊断</text>
+  <text x="1026" y="160" class="card-sub">Subgraph+Send</text>
+  <text x="1026" y="175" class="card-sub">见 §3.3 (免审)</text>
+
+  <!-- Stage 1 Arrows -->
+  <line x1="226" y1="140" x2="254" y2="140" stroke="#8b949e" stroke-width="1.6" marker-end="url(#arr-gray)" />
+  <line x1="472" y1="140" x2="500" y2="140" stroke="#8b949e" stroke-width="1.6" marker-end="url(#arr-gray)" />
+  <line x1="732" y1="140" x2="760" y2="140" stroke="#8b949e" stroke-width="1.6" marker-end="url(#arr-gray)" />
+  <line x1="980" y1="140" x2="1010" y2="140" stroke="#8b949e" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr-gray)" />
+  <line x1="365" y1="182" x2="365" y2="196" stroke="#d29922" stroke-width="1.5" marker-end="url(#arr-amber)" />
+  <path d="M 472 225 L 618 225 L 618 186" fill="none" stroke="#d29922" stroke-width="1.5" marker-end="url(#arr-amber)" />
+
+  <!-- ==================== STAGE 2: Explicit 3-Path Branching -> Unified Guardrails ==================== -->
+  <text x="32" y="274" class="stage-label">STAGE 2 · 三路径显式分流（先过上游域，绝不盲写下游）→ 统一机器硬门禁</text>
+
+  <!-- Path A Card -->
+  <rect x="32" y="288" width="222" height="122" rx="9" fill="#12241c" stroke="#3fb950" stroke-width="1.6" />
+  <rect x="44" y="298" width="118" height="18" rx="4" fill="#1b4332" />
+  <text x="103" y="311" text-anchor="middle" class="badge" fill="#7ee787">Path A · 轻量只读</text>
+  <text x="44" y="334" class="card-title">现表完备 / 开放查数</text>
+  <text x="44" y="352" class="card-sub">• 语义编译 + 方言转译</text>
+  <text x="44" y="369" class="card-sub">• 或 LLM 生成只读 SQL</text>
+  <text x="44" y="392" class="badge" fill="#7ee787">LLM + Code · 0 次审批</text>
+
+  <!-- Path B Card -->
+  <rect x="272" y="288" width="234" height="122" rx="9" fill="#1f172e" stroke="#bc8cff" stroke-width="1.6" />
+  <rect x="284" y="298" width="128" height="18" rx="4" fill="#32234d" />
+  <text x="348" y="311" text-anchor="middle" class="badge" fill="#d2a8ff">Path B · 缺表 / 接入</text>
+  <text x="284" y="334" class="card-title">分阶段队列（2 阶段）</text>
+  <text x="284" y="352" class="card-sub">• Stage ② 建表 DDL / 同步作业</text>
+  <text x="284" y="369" class="card-sub">• Stage ③ 下游查询 / BI 草稿</text>
+  <text x="284" y="392" class="badge" fill="#d2a8ff">LLM + Code · 逐段过审推进</text>
+
+  <!-- Path C Card -->
+  <rect x="524" y="288" width="246" height="122" rx="9" fill="#1f172e" stroke="#bc8cff" stroke-width="1.6" />
+  <rect x="536" y="298" width="136" height="18" rx="4" fill="#32234d" />
+  <text x="604" y="311" text-anchor="middle" class="badge" fill="#d2a8ff">Path C · 缺指标全链路</text>
+  <text x="536" y="334" class="card-title">分阶段队列（3 阶段）</text>
+  <text x="536" y="352" class="card-sub">• Stage ① 新指标口径草案</text>
+  <text x="536" y="369" class="card-sub">• Stage ② 建表/作业 → ③ 查询/BI</text>
+  <text x="536" y="392" class="badge" fill="#d2a8ff">Fail-Fast：① 驳回不生成 ②③</text>
+
+  <!-- 6. guardrails (Right side of Stage 2) -->
+  <rect x="814" y="288" width="334" height="122" rx="10" fill="#122033" stroke="#58a6ff" stroke-width="1.8" />
+  <rect x="828" y="298" width="152" height="18" rx="4" fill="#1f3a5f" />
+  <text x="904" y="311" text-anchor="middle" class="badge" fill="#79c0ff">Code · 硬门禁 (0 LLM)</text>
+  <text x="828" y="336" class="card-title">6. sql_validate &amp; guardrails</text>
+  <text x="828" y="355" class="card-sub">• 统一校验当前阶段产物（DDL / SQL）</text>
+  <text x="828" y="372" class="card-sub">• L1 SqlglotValidator 目标方言 AST 检查</text>
+  <text x="828" y="389" class="card-sub">• 禁删 · 黑名单表/L4 敏感列拦截 · LIMIT</text>
+
+  <!-- Fan-out bus from complexity_check (x=872, y=182) to Path A / B / C -->
+  <path d="M 872 182 L 872 256 L 143 256 L 143 284" fill="none" stroke="#3fb950" stroke-width="1.6" marker-end="url(#arr-green)" />
+  <path d="M 389 256 L 389 284" fill="none" stroke="#bc8cff" stroke-width="1.6" marker-end="url(#arr-purple)" />
+  <path d="M 647 256 L 647 284" fill="none" stroke="#bc8cff" stroke-width="1.6" marker-end="url(#arr-purple)" />
+
+  <!-- Fan-in bus from Path A / B / C bottom (y=410) to guardrails bottom-left (x=814, y=349) -->
+  <line x1="143" y1="410" x2="143" y2="430" stroke="#8b949e" stroke-width="1.5" />
+  <line x1="389" y1="410" x2="389" y2="430" stroke="#8b949e" stroke-width="1.5" />
+  <line x1="647" y1="410" x2="647" y2="430" stroke="#8b949e" stroke-width="1.5" />
+  <line x1="143" y1="430" x2="792" y2="430" stroke="#8b949e" stroke-width="1.5" />
+  <path d="M 792 430 L 792 349 L 810 349" fill="none" stroke="#8b949e" stroke-width="1.6" marker-end="url(#arr-gray)" />
+
+  <!-- Loop 1: guardrails validation error -> retry draft -->
+  <path d="M 862 410 L 862 442 L 690 442 L 690 414" fill="none" stroke="#f85149" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr-red)" />
+  <text x="776" y="456" text-anchor="middle" class="edge-label" fill="#ff7b72">Loop 1 · 校验报错回喂自愈</text>
+
+  <!-- ==================== STAGE 3: 4-Way Conditional Edges after Guardrails ==================== -->
+  <text x="32" y="478" class="stage-label">STAGE 3 · _route_after_guardrails 四路条件边分流（全部路径共享）</text>
+
+  <!-- Exit 1: blocked_refusal -->
+  <rect x="32" y="514" width="222" height="104" rx="9" fill="#2a1215" stroke="#f85149" stroke-width="1.6" />
+  <rect x="44" y="524" width="94" height="18" rx="4" fill="#4c1d24" />
+  <text x="91" y="537" text-anchor="middle" class="badge" fill="#ff7b72">Code · 阻断</text>
+  <text x="44" y="560" class="card-title">blocked_refusal</text>
+  <text x="44" y="578" class="card-sub">安全拒答 · 明文密码脱敏</text>
+  <text x="44" y="595" class="card-sub">写入 audit_logs · 0 DB 触达</text>
+
+  <!-- Exit 2: deliver_sql_only -->
+  <rect x="278" y="514" width="234" height="104" rx="9" fill="#12241c" stroke="#3fb950" stroke-width="1.6" />
+  <rect x="290" y="524" width="128" height="18" rx="4" fill="#1b4332" />
+  <text x="354" y="537" text-anchor="middle" class="badge" fill="#7ee787">Code · sql_only 直出</text>
+  <text x="290" y="560" class="card-title">deliver_sql_only</text>
+  <text x="290" y="578" class="card-sub">跳过 QueryPort（0 次 DB）</text>
+  <text x="290" y="595" class="card-sub">返回过检目标方言只读 SQL</text>
+
+  <!-- Exit 3: execute_and_deliver -->
+  <rect x="536" y="514" width="268" height="104" rx="9" fill="#12241c" stroke="#3fb950" stroke-width="1.6" />
+  <rect x="548" y="524" width="144" height="18" rx="4" fill="#1b4332" />
+  <text x="620" y="537" text-anchor="middle" class="badge" fill="#7ee787">Code 沙箱 + LLM 总结</text>
+  <text x="548" y="560" class="card-title">execute_and_deliver</text>
+  <text x="548" y="578" class="card-sub">只读沙箱执行 + 报错 1 次自愈</text>
+  <text x="548" y="595" class="card-sub">表格 / 对话内嵌图表(免BI) / 私有BI草稿</text>
+
+  <!-- Exit 4: domain_approval_gate -> atomic_commit -->
+  <rect x="836" y="514" width="312" height="104" rx="9" fill="#261d0d" stroke="#d29922" stroke-width="1.6" />
+  <rect x="848" y="524" width="212" height="18" rx="4" fill="#3d2f12" />
+  <text x="954" y="537" text-anchor="middle" class="badge" fill="#f2cc60">Human interrupt → Code 阶段落地</text>
+  <text x="848" y="560" class="card-title">domain_approval_gate → commit</text>
+  <text x="848" y="578" class="card-sub">按域路由审批（指标 / 数仓 / BI Owner）</text>
+  <text x="848" y="595" class="card-sub">通过则落地当前阶段资产并写目录/血缘/jobs</text>
+
+  <!-- Fan-out bus from guardrails bottom (x=982, y=410) to 4 exits -->
+  <line x1="982" y1="410" x2="982" y2="486" stroke="#8b949e" stroke-width="1.6" />
+  <line x1="143" y1="486" x2="982" y2="486" stroke="#8b949e" stroke-width="1.6" />
+  <line x1="143" y1="486" x2="143" y2="510" stroke="#f85149" stroke-width="1.6" marker-end="url(#arr-red)" />
+  <line x1="395" y1="486" x2="395" y2="510" stroke="#3fb950" stroke-width="1.6" marker-end="url(#arr-green)" />
+  <line x1="670" y1="486" x2="670" y2="510" stroke="#3fb950" stroke-width="1.6" marker-end="url(#arr-green)" />
+  <line x1="982" y1="486" x2="982" y2="510" stroke="#d29922" stroke-width="1.6" marker-end="url(#arr-amber)" />
+
+  <text x="153" y="504" class="edge-label">blocked</text>
+  <text x="405" y="504" class="edge-label">sql_only</text>
+  <text x="680" y="504" class="edge-label">execute</text>
+  <text x="992" y="504" class="edge-label">approval_gate</text>
+
+  <!-- Continuation Edge: all stages done -> execute_and_deliver -->
+  <line x1="836" y1="566" x2="808" y2="566" stroke="#3fb950" stroke-width="1.8" marker-end="url(#arr-green)" />
+  <text x="822" y="555" text-anchor="middle" class="badge" fill="#7ee787">出数</text>
+
+  <!-- Loop 2 & 3 on right margin: (a) 驳回局部重修 (amber) + (b) 还有下一阶段继续推进 (blue) -->
+  <path d="M 1148 544 L 1162 544 L 1162 240 L 680 240 L 680 284" fill="none" stroke="#d29922" stroke-width="1.5" stroke-dasharray="5,3" marker-end="url(#arr-amber)" />
+  <rect x="974" y="226" width="174" height="22" rx="4" fill="#261d0d" stroke="#d29922" stroke-width="1" />
+  <text x="1061" y="241" text-anchor="middle" class="badge" fill="#f2cc60">Loop 2 · 驳回退回当前阶段</text>
+
+  <path d="M 1148 588 L 1154 588 L 1154 268 L 440 268 L 440 284" fill="none" stroke="#58a6ff" stroke-width="1.6" marker-end="url(#arr-blue)" />
+  <rect x="932" y="256" width="214" height="22" rx="4" fill="#12263f" stroke="#58a6ff" stroke-width="1" />
+  <text x="1039" y="271" text-anchor="middle" class="badge" fill="#79c0ff">Loop 3 · 已落地，推进下一阶段</text>
+
+  <!-- ==================== STAGE 4: Unified Archive & End ==================== -->
+  <rect x="32" y="652" width="1116" height="54" rx="9" fill="#122033" stroke="#58a6ff" stroke-width="1.5" />
+  <rect x="48" y="669" width="98" height="20" rx="4" fill="#1f3a5f" />
+  <text x="97" y="683" text-anchor="middle" class="badge" fill="#79c0ff">Code · 持久化</text>
+  <text x="162" y="675" class="card-title">archive_memory → END（四路统一归档至 oda_runtime.db）</text>
+  <text x="162" y="693" class="card-sub">后端落盘 task_messages（脱敏） · 写入滑动窗口 session_turn_summaries（最近 5 轮） · 驳回沉淀 Bad Case 记忆 · OTel/Langfuse 追踪</text>
+
+  <!-- Arrows from 4 exits down to archive_memory -->
+  <line x1="143" y1="618" x2="143" y2="648" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arr-gray)" />
+  <line x1="395" y1="618" x2="395" y2="648" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arr-gray)" />
+  <line x1="670" y1="618" x2="670" y2="648" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arr-gray)" />
+  <line x1="992" y1="618" x2="992" y2="648" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arr-gray)" />
+</svg>

@@ -13,6 +13,7 @@ from oda_core.models import (
     CatalogBusinessOverlay,
     CatalogPhysicalMirror,
     DataSource,
+    JobSpec,
     LineageEdge,
     MergedTableCatalog,
     MetricSpec,
@@ -100,6 +101,40 @@ class YamlFileHubRepository:
 
     def list_lineage(self) -> list[LineageEdge]:
         return [LineageEdge.model_validate(item) for item in self._read_yaml_list("lineage.yaml")]
+
+    def list_jobs(self) -> list[JobSpec]:
+        return [JobSpec.model_validate(item) for item in self._read_yaml_list("jobs.yaml")]
+
+    def register_data_source(self, source: DataSource) -> DataSource:
+        sources = [s for s in self.list_data_sources() if s.source_id != source.source_id]
+        sources.append(source)
+        self._write_yaml(
+            self.root / "data_sources.yaml",
+            [s.model_dump(mode="json") for s in sources],
+        )
+        return source
+
+    def add_lineage_edge(self, edge: LineageEdge) -> LineageEdge:
+        edges = [
+            e
+            for e in self.list_lineage()
+            if not (e.upstream_urn == edge.upstream_urn and e.downstream_urn == edge.downstream_urn)
+        ]
+        edges.append(edge)
+        self._write_yaml(
+            self.root / "lineage.yaml",
+            [e.model_dump(mode="json") for e in edges],
+        )
+        return edge
+
+    def register_job(self, job: JobSpec) -> JobSpec:
+        jobs = [j for j in self.list_jobs() if j.job_id != job.job_id]
+        jobs.append(job)
+        self._write_yaml(
+            self.root / "jobs.yaml",
+            [j.model_dump(mode="json") for j in jobs],
+        )
+        return job
 
     def list_blacklists(self, active_only: bool = True) -> list[BlacklistRule]:
         rules = [

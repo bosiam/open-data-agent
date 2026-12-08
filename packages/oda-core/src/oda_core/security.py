@@ -9,7 +9,7 @@ import sqlglot
 from cryptography.fernet import Fernet
 from sqlglot import exp
 
-from oda_core.models import BlacklistRule, SqlValidationResult
+from oda_core.models import BlacklistRule, ColumnMeta, SqlValidationResult
 
 DESTRUCTIVE_EXPRESSIONS = (
     exp.Drop,
@@ -54,6 +54,65 @@ class SecretCipher:
 
 def _matches_pattern(value: str, pattern: str) -> bool:
     return fnmatch.fnmatch(value.lower(), pattern.lower())
+
+
+_MYSQL_TO_CK_TYPES: dict[str, str] = {
+    "BIGINT": "Int64",
+    "INT": "Int32",
+    "INTEGER": "Int32",
+    "SMALLINT": "Int16",
+    "TINYINT": "Int8",
+    "VARCHAR": "String",
+    "CHAR": "String",
+    "TEXT": "String",
+    "DECIMAL": "Decimal(18, 2)",
+    "DOUBLE": "Float64",
+    "FLOAT": "Float32",
+    "DATETIME": "DateTime",
+    "TIMESTAMP": "DateTime",
+    "DATE": "Date",
+}
+
+
+def map_mysql_to_clickhouse_ddl(
+    target_table: str,
+    columns: list[ColumnMeta],
+    blacklists: list[BlacklistRule] | None = None,
+) -> tuple[str, list[ColumnMeta], list[str]]:
+    """Map MySQL columns to ClickHouse MergeTree DDL while stripping L3/L4 blacklisted columns."""
+    rules = [r for r in (blacklists or []) if r.target_type == "column"]
+    safe_columns: list[ColumnMeta] = []
+    stripped: list[str] = []
+
+    for col in columns:
+        if any(
+            _matches_pattern(f"*.{col.name}", r.target_pattern)
+            or _matches_pattern(f"{target_table}.{col.name}", r.target_pattern)
+            for r in rules
+        ):
+            stripped.append(col.name)
+            continue
+        base_type = col.data_type.split("(")[0].strip().upper()
+        ck_type = _MYSQL_TO_CK_TYPES.get(base_type, "String")
+        safe_columns.append(
+            ColumnMeta(
+                name=col.name,
+                data_type=ck_type,
+                comment=col.comment,
+                nullable=col.nullable,
+            )
+        )
+
+    if not safe_columns:
+        raise ValueError(f"All columns of {target_table} were stripped by blacklist rules.")
+
+    col_defs = ", ".join(f"{c.name} {c.data_type}" for c in safe_columns)
+    order_key = safe_columns[0].name if safe_columns else "id"
+    ddl = (
+        f"CREATE TABLE IF NOT EXISTS {target_table} ({col_defs}) "
+        f"ENGINE = MergeTree() ORDER BY ({order_key})"
+    )
+    return ddl, safe_columns, stripped
 
 
 class SqlglotValidator:

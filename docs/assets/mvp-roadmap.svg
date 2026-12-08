@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 230" width="1140" height="230" role="img" aria-label="Open Data Agent Four-Stage Roadmap">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; stroke: #30363d; stroke-width: 1.5; }
+      .title { fill: #e6edf3; font: 700 17px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .subtitle { fill: #8b949e; font: 400 12px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card-title { fill: #f0f6fc; font: 700 13.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card-sub { fill: #9ca3af; font: 400 11.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .badge { font: 700 10.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+    </style>
+    <marker id="arr-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#8b949e" />
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#3fb950" />
+    </marker>
+  </defs>
+
+  <rect x="6" y="6" width="1128" height="218" rx="14" class="bg" />
+  <text x="30" y="36" class="title">四阶段迭代路线（M0 → v1.0 开源版 · Interface-First, Implementation-Thin）</text>
+  <text x="30" y="55" class="subtitle">Day 1 钉死双平面边界与 SPI 协议；后续版本只换 Adapter 与存储实现，核心编排零重构</text>
+
+  <!-- M0 -->
+  <rect x="30" y="78" width="244" height="122" rx="10" fill="#12241c" stroke="#3fb950" stroke-width="1.6" />
+  <rect x="44" y="90" width="96" height="18" rx="4" fill="#1b4332" />
+  <text x="92" y="103" text-anchor="middle" class="badge" fill="#7ee787">M0 · 已完成</text>
+  <text x="44" y="128" class="card-title">骨架与验收基准</text>
+  <text x="44" y="148" class="card-sub">• 4 包 Workspace + SPI 协议</text>
+  <text x="44" y="165" class="card-sub">• 12 Golden Cases + AST 边界</text>
+  <text x="44" y="182" class="card-sub">• 种子 YAML 数据池</text>
+
+  <!-- M1 -->
+  <rect x="308" y="78" width="248" height="122" rx="10" fill="#12241c" stroke="#3fb950" stroke-width="1.6" />
+  <rect x="322" y="90" width="128" height="18" rx="4" fill="#1b4332" />
+  <text x="386" y="103" text-anchor="middle" class="badge" fill="#7ee787">M1 · 已发布 v0.1.0</text>
+  <text x="322" y="128" class="card-title">MVP 文件池 + Agent 闭环</text>
+  <text x="322" y="148" class="card-sub">• LangGraph 核心图 + L1 护栏</text>
+  <text x="322" y="165" class="card-sub">• FastAPI + CLI + SQLite 运行时</text>
+  <text x="322" y="182" class="card-sub">• 36 确定性测试 + 8/8 实测</text>
+
+  <!-- M2 -->
+  <rect x="590" y="78" width="248" height="122" rx="10" fill="#122033" stroke="#58a6ff" stroke-width="1.6" />
+  <rect x="604" y="90" width="110" height="18" rx="4" fill="#1f3a5f" />
+  <text x="659" y="103" text-anchor="middle" class="badge" fill="#79c0ff">M2 · 进行中 v0.2</text>
+  <text x="604" y="128" class="card-title">接入 + 上传 + DB 后台</text>
+  <text x="604" y="148" class="card-sub">• MySQL→CK 接入 &amp; sql_only ✅</text>
+  <text x="604" y="165" class="card-sub">• Excel/CSV 上传 + 内嵌图表</text>
+  <text x="604" y="182" class="card-sub">• Postgres 后台 + Web 管理台</text>
+
+  <!-- M3 -->
+  <rect x="872" y="78" width="238" height="122" rx="10" fill="#1f172e" stroke="#bc8cff" stroke-width="1.5" stroke-dasharray="5,3" />
+  <rect x="886" y="90" width="118" height="18" rx="4" fill="#32234d" />
+  <text x="945" y="103" text-anchor="middle" class="badge" fill="#d2a8ff">M3 · 规划 v0.3/1.0</text>
+  <text x="886" y="128" class="card-title">企业生产与开放生态</text>
+  <text x="886" y="148" class="card-sub">• 生产接入/调度 Adapter</text>
+  <text x="886" y="165" class="card-sub">• 异动并行诊断子图 (Send)</text>
+  <text x="886" y="182" class="card-sub">• 热插拔 SKILL.md + 向量记忆</text>
+
+  <!-- Arrows -->
+  <line x1="274" y1="139" x2="304" y2="139" stroke="#3fb950" stroke-width="1.8" marker-end="url(#arr-green)" />
+  <line x1="556" y1="139" x2="586" y2="139" stroke="#3fb950" stroke-width="1.8" marker-end="url(#arr-green)" />
+  <line x1="838" y1="139" x2="868" y2="139" stroke="#8b949e" stroke-width="1.8" marker-end="url(#arr-gray)" />
+</svg>

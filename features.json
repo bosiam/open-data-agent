@@ -37,6 +37,16 @@
       ]
     },
     {
+      "id": "M2-00",
+      "title": "Mock MySQL -> ClickHouse data ingestion closed loop & sql_only conditional branch",
+      "status": "passing",
+      "tests": [
+        "tests/unit/test_security_and_guardrails.py",
+        "tests/integration/test_mysql_to_ck_ingestion.py",
+        "tests/integration/test_sql_only_path.py"
+      ]
+    },
+    {
       "id": "M2-01",
       "title": "Excel/CSV tabular upload auto-ingest into DuckDB/SQLite & Catalog mirror",
       "status": "todo",

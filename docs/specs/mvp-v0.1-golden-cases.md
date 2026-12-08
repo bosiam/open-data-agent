@@ -53,7 +53,7 @@
 - **前置夹具**：`u_user_2`（角色 `User`），个人记忆无复购周期偏好；语义池**无** `new_user_repurchase_rate`。
 - **输入**：`"帮我看一下上个月华东区新客的复购率，做成团队日报看板"`
 - **最终执行路径**：`intake → query_enhance → clarify[Sync interrupt: 追问新客与复购窗口] → (用户回复: 首单+30天+收货地) → context_match → complexity_check(PATH_C) → draft_metric_spec → draft_pipeline(DDL+BI草稿) → sql_validate → guardrails(PASS) → release_gate[Async interrupt: ReleaseBundle] → (Admin审批通过) → atomic_commit → deliver → archive_memory`
-- **确定性断言**：触发 1 次同步追问与 1 次异步审批；**跨进程重启校验：在 `release_gate` 挂起后销毁并重建 LangGraph 实例（共享同一 `oda_runtime.db`），审批通过后仍能按 `thread_id` 从 `AsyncSqliteSaver` 正常恢复**；审批前资产均为 `draft` 且不覆盖人工生效项；审批通过后写入 `DataLogicAsset(status="active", domain="trade")` 与 `Deliverable(status="published")`。
+- **确定性断言**：触发 1 次同步追问与 1 次异步审批；**跨进程重启校验：在 `release_gate` 挂起后销毁并重建 LangGraph 实例（共享同一 `oda_runtime.db`），审批通过后仍能按 `thread_id` 从 `SqliteCheckpointSaver` 正常恢复**；审批前资产均为 `draft` 且不覆盖人工生效项；审批通过后写入 `DataLogicAsset(status="active", domain="trade")` 与 `Deliverable(status="published")`。
 
 ### GC-04：销售日报看板（路径 B · 指标已有但缺汇总表与公开 BI）
 - **前置夹具**：`u_user_3`（角色 `User`）；语义池已注册 `gmv`，但现有表缺 `region + channel` 联合聚合层。

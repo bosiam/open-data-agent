@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 from oda_core.models import (
+    BlacklistRule,
+    CatalogBusinessOverlay,
+    CatalogPhysicalMirror,
     ContextRecallRequest,
     ContextRecallResponse,
+    DataSource,
     IntentType,
+    JobSpec,
+    LineageEdge,
     MetricSpec,
     ReleaseBundle,
     ReleaseDecision,
@@ -75,6 +81,7 @@ class InProcessHubClient:
 
         # 3. Intent-gated heavy metadata (lineage / jobs / dashboards)
         lineage = []
+        existing_jobs = []
         if request.include_lineage_override or request.intent in (
             IntentType.ETL_OR_STREAM,
             IntentType.DATA_INGESTION,
@@ -89,13 +96,42 @@ class InProcessHubClient:
                 or edge.upstream_urn in selected_urns
                 or edge.downstream_urn in selected_urns
             ]
+            existing_jobs = [
+                job.model_dump(mode="json")
+                for job in self._repo.list_jobs()
+                if not selected_urns
+                or any(u in selected_urns for u in (*job.source_urns, *job.target_urns))
+            ]
 
         return ContextRecallResponse(
             metrics=matched_metrics,
             tables=selected_tables,
             lineage=lineage,
+            existing_jobs=existing_jobs,
             blocked_patterns=blocked_patterns,
         )
+
+    def find_data_source(self, host: str, port: int) -> DataSource | None:
+        for ds in self._repo.list_data_sources():
+            cfg = ds.connection_config
+            if str(cfg.get("host", "")) == host and int(cfg.get("port", 0) or 0) == port:
+                return ds
+        return None
+
+    def register_data_source(self, source: DataSource) -> DataSource:
+        return self._repo.register_data_source(source)
+
+    def sync_physical_mirror(self, mirror: CatalogPhysicalMirror) -> CatalogBusinessOverlay | None:
+        return self._repo.sync_physical_mirror(mirror)
+
+    def add_lineage_edge(self, edge: LineageEdge) -> LineageEdge:
+        return self._repo.add_lineage_edge(edge)
+
+    def register_job(self, job: JobSpec) -> JobSpec:
+        return self._repo.register_job(job)
+
+    def list_blacklists(self) -> list[BlacklistRule]:
+        return self._repo.list_blacklists(active_only=True)
 
     def upsert_metric_draft(self, metric: MetricSpec) -> str:
         return self._repo.save_metric_draft(metric)

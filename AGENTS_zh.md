@@ -1,0 +1,40 @@
+# AGENTS_zh.md — Open Data Agent AI-Native 开发与自治工作流地图
+
+[English](AGENTS.md) | 中文版
+
+> 本文件严格控制在 **100 行以内**（只做地图，不做百科全书）。凡是可机器校验的约束，一律下沉至 API、Lint（`pyproject.toml`）与 AST 架构测试（`tests/unit/test_architecture_boundaries.py`）。
+
+## 1. 仓库地图
+- `packages/oda-core/` — 公共 Pydantic 模型、SPI `Protocol`、`SecretCipher`、`SqlglotValidator`（零厂商/框架耦合）。
+- `packages/oda-hub/` — 控制与上下文面（`YamlFileHubRepository`、`InProcessHubClient`、FastAPI `app.py`）。
+- `packages/oda-agent/` — LangGraph `StateGraph`、SQLite 运行时存储与断点、`BuiltinLangChainRouter`。**严禁直接 `import oda_hub`。**
+- `packages/oda-adapters/` — 可插拔 SPI 适配器（`SqliteQueryAdapter`、Mock 栈、Tracing）。
+- `docs/` — 模块化设计文档（`docs/README.md`、`docs/specs/mvp-v0.1-golden-cases.md`）。
+- `docs/engineering/harness-changelog.md` — 踩坑根因下沉与工作流演进日志。
+- `features.json` — 单切片进度表（`todo | passing`），**每次只专注交付 1 个切片**。
+
+## 2. 交付前必跑的 4 道硬门禁命令
+```bash
+uv run ruff check .                          # Lint + Bandit 安全(S) + 圈复杂度(C901<=12)
+uv run mypy packages                         # 严格静态类型检查
+uv run pytest -v                             # L1 单测 + AST 架构边界 + L2 契约 + L3 集成
+uv run python tests/evals/run_live_eval.py   # L4 真实模型评测（改动 Agent/Prompt/LLM 时必跑）
+```
+
+## 3. 六条不可违背红线
+1. **包边界隔离**：`oda-agent` 绝不 `import oda_hub`；`oda-core` 绝不引入厂商/Web/编排框架 SDK。
+2. **禁止物理删除**：绝不注册 `@app.delete` 物理删除路由，只读 SQL 硬拦截 `DROP/DELETE/TRUNCATE`。
+3. **零密钥入库**：严禁提交 `.env`、真实 API Key 或数据库明文密码。
+4. **2 次失败熔断法则**：同一 Bug 连续修复 2 次仍未通过，立即停止堆补丁——`git reset --hard` 回滚至上一个绿灯提交，定位根因后干净重来。
+5. **Harness 复利沉淀**：每次踩坑或重复错误必须下沉到更低一层的机器约束（API → Lint/AST → 测试），并记录至 `docs/engineering/harness-changelog.md`。
+6. **跨文档与中英文自动同步**：修改任意文档后，必同步巡检所有兄弟文档一致性，并**自动同步中英文配对文档**（`AGENTS.md` ↔ `AGENTS_zh.md`、`README.md` ↔ `README_zh.md`）。
+
+## 4. 免人工看代码 · 5 步自治交付循环
+1. **切片与验收契约**：提出 1 个垂直切片 + 3~5 条可执行验收断言（含至少 1 条负向安全断言），由人类拍板（1 分钟）。
+2. **红灯先行（TDD）**：先编写失败的测试，确认红灯后再写实现（防假测试）。
+3. **按变更类型联动扩展测试范围**：
+   - 新增 SPI 适配器 → 挂入 L2 `tests/contract/` 统一契约测试；
+   - 新增安全/方言/策略规则 → 增补 L1 单测 + L3 负向 `GC-XX` + L4 真实模型校验；
+   - 新增业务能力/节点/API → 增补 L1 + L2（若涉新 Port）+ L3 `GC-XX`（同步更新 `docs/specs/`）+ L4 真实模型场景。
+4. **4 道机器门禁 + 独立只读 Reviewer 审计**：必须全绿通过 §2 的 4 道硬门禁（① `ruff` 安全与复杂度、② `mypy` 强类型、③ `pytest` L1/L2/L3 含 AST 架构边界、④ L4 真实模型评测），并由独立只读 Reviewer 审计 `git diff`（核查无硬编码作弊、无弱化断言、测试范围已同步扩展）。
+5. **交付 Proof Bundle（验收证据包）**：仅向人类呈交精炼证据包：① 切片目标、② 测试范围增量、③ 4 道门禁结果、④ 独立 Reviewer 结论、⑤ 真实运行输出/GIF、⑥ `harness-changelog.md` 与 `features.json` 更新。Commit Message 必须写清 **Why**，而非仅列 **What**。

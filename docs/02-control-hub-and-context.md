@@ -4,18 +4,11 @@
 
 ---
 
-## 2.1 统一后台的“数据池”定位与三路汇聚
+## 2.1 统一后台的“数据池”定位与双轨汇聚
 
-统一后台（`oda-hub`）是全平台的**控制与上下文面（Control & Context Hub）**，统一汇聚表目录、血缘、指标口径、案例记忆、会话、LLM 配置、安全黑名单与审批流；而实际的数据查询、批流任务提交与 BI 看板交付则由 Agent 通过 **执行面 Skills → SPI Adapters** 直接与外部系统交互，再将产物草稿与血缘回流上报至 `oda-hub`。
+统一后台（`oda-hub`）是全平台的**控制与上下文面（Control & Context Hub）**，统一汇聚数据源、双表目录、血缘、指标口径、案例记忆、会话、LLM 配置、安全黑名单与审批流；执行面由 `oda-agent` 调用纯执行 Skills → `oda-adapters` 完成，**Skill 不直接耦合 `oda-hub`**。元数据与血缘通过 **Pull（平台主动拉取 + Agent 设计态回写，免外部改造）+ Push（外部 OpenLineage 可选上报）** 双轨汇聚：
 
-```mermaid
-flowchart LR
-    M1["1. 后台人工维护: CRUD 指标/表注释/domain标签/黑名单/LLM"] --> POOL["统一后台数据资产池 (目录/血缘/指标/案例/策略)"]
-    M2["2. 外部 OpenAPI 上报与同步: 调度任务上报血缘 / 物理目录同步"] --> POOL
-    M3["3. Agent+Skill 执行回流: 新指标草案 / SQL资产 / 血缘 / Bad Case"] --> POOL
-    POOL -- "统一 Context Recall API (意图分流+黑名单过滤)" --> AGENT["oda-agent (LangGraph + Skills)"]
-    AGENT -- "草稿写回 / Release提交" --> POOL
-```
+![oda-hub 统一数据资产池双轨汇聚图](assets/hub-data-pool.svg)
 
 ---
 
@@ -58,12 +51,7 @@ flowchart LR
 
 ### 2. 三段式渐进披露（Progressive Disclosure）与精准检索策略
 
-```mermaid
-flowchart LR
-    REQ["canonical_query + 意图路由"] --> STEP1["阶段1 粗召回 (<=2K Tokens): 先查事实源active白名单, 按意图召回指标(阈值过滤) + Top-K 表摘要"]
-    STEP1 --> STEP2["阶段2 精确捞列与裁剪 (<=4K Tokens): 候选<=3表直通, >3表做精排; 按命中表名精确取列(不做列向量检索), 宽表>40列裁剪 + 枚举字典 + 脱敏3行样例"]
-    STEP2 --> STEP3["阶段3 代码级运行时注入 (0 LLM Token): 确定性注入 LIMIT / 黑名单拦截 / 临时凭证"]
-```
+![三段式渐进披露上下文召回漏斗](assets/context-progressive.svg)
 
 - **表语义召回 + 列精确捞取**：表级文档走语义/关键词召回；列名本身语义极弱（如 `price2`、`status`），**严禁对列做向量相似度检索**，而是按命中表名从数据池精确捞取全部列，超宽表（>40 列）再按主键/分区键/指标依赖列裁剪。
 - **结构化数据池是唯一事实源，向量索引只是副本**：绑定物理表的语义模型直接查结构化数据池（不走向量库）；业务术语/案例检索前，先从数据池查 `status = active` 的白名单 ID 再过滤索引——**启停指标或黑名单规则实时生效，无需重建向量**。
@@ -80,7 +68,7 @@ flowchart LR
 
 ---
 
-## 2.3.1 存储演进：`HubRepository`（MVP 文件数据池 → 生产 DB 后台）
+### 4. 存储演进：`HubRepository`（MVP 文件数据池 → 生产 DB 后台）
 
 为了在 MVP 阶段先把精力聚焦在 Agent 核心流程验证、同时保证后续无缝切换为 Web 管理后台（DB），`oda-hub` 底层通过 **`HubRepository`** 抽象存储实现：
 
@@ -88,17 +76,19 @@ flowchart LR
   ```text
   data_pool/
   ├── data_sources.yaml        # 业务库/数仓连接元信息与角色策略（密码走 .env / secret_ref，绝不写明文）
-  ├── catalog_mirrors.yaml     # 物理表结构镜像与 engine_dialect（外部同步或手工维护）
+  ├── catalog_mirrors.yaml     # 物理表结构镜像与 engine_dialect（Pull 同步或手工维护）
   ├── catalog_overlays.yaml    # 人工维护的 domain / 业务注释 / 敏感分级
   ├── metrics.yaml             # 已生效指标口径、Join 关系与枚举字典
-  ├── lineage.yaml             # 血缘关系（手工或外部脚本上报）
-  ├── blacklists.yaml          # 上下文黑名单与双角色 RBAC 策略
-  └── drafts/                  # Agent+Skill 生产回流的草稿与 ReleaseBundle（每单独立文件，天然防覆盖人工文件）
+  ├── jobs.yaml                # 存量/已上线离线·实时·同步任务静态目录（不含瞬变运行态）
+  ├── lineage.yaml             # 血缘关系（Pull 采集 / 静态解析 / 外部上报）
+  ├── blacklists.yaml          # 上下文黑名单与敏感字段策略
+  ├── roles.yaml               # 双角色 RBAC 工具白名单与 SoD 开关
+  └── drafts/                  # Agent 回流的草稿与 ReleaseBundle（每单独立文件，天然防覆盖人工文件）
   ```
   > **安全红线**：LLM API Key **绝不放进 `data_pool/*.yaml`**（防止误提交 Git）；MVP 阶段统一从 `.env` 读取，待后台 DB 上线后再启用加密落库。
-- **后台化阶段（`SqlAlchemyHubRepository`）**：等 Agent 流程与 10 个 Golden Cases 验证稳定后，将 `data_pool/*.yaml` 一键导入关系库（SQLite / Postgres），通过配置切换仓储实现并挂载 Web 管理界面，**`oda-agent` 与 `HubClient` 代码零改动**。
+- **后台化阶段（`SqlAlchemyHubRepository`）**：等 Agent 流程与 **12 个 Golden Cases** 验证稳定后，将 `data_pool/*.yaml` 一键导入关系库（SQLite / Postgres），通过配置切换仓储实现并挂载 Web 管理界面，**`oda-agent` 与 `HubClient` 代码零改动**。
 
-### 3. 语义层冷启动路径
+### 5. 语义层冷启动路径
 1. **种子包导入**：通过 OpenAPI 导入行业核心指标 YAML（如电商 GMV、DAU、留存率、复购率）；
 2. **存量 SQL 逆向抽取**：扫描已有 BI/调度 SQL，用 `SqlEnginePort` 提取表与聚合表达式生成指标草案供域 Owner 批量确认；
 3. **即席探索软沉淀**：路径 A 探索结果被采纳后，一键发起指标沉淀进入数据池。

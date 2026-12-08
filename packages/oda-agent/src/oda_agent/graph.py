@@ -16,22 +16,35 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from oda_core.models import (
     BlacklistRule,
+    CatalogPhysicalMirror,
+    ColumnMeta,
     ContextRecallRequest,
+    DataSource,
     IntentType,
+    JobSpec,
+    LineageEdge,
     MetricSpec,
     ReleaseBundle,
     ReleaseStatus,
     SopPath,
+    SourceRole,
     UserRole,
 )
-from oda_core.ports import BIPort, HubClient, QueryPort
-from oda_core.security import SqlglotValidator
+from oda_core.ports import BIPort, CatalogPort, HubClient, IngestionPort, QueryPort
+from oda_core.security import SqlglotValidator, map_mysql_to_clickhouse_ddl
 
 from oda_agent.model_router import SYSTEM_LANGUAGE_RULE
 from oda_agent.runtime_store import SqliteCheckpointSaver, SqliteRuntimeStore
 
 _DESTRUCTIVE_RE = re.compile(r"\b(DROP|DELETE|TRUNCATE)\b", re.IGNORECASE)
 _SENSITIVE_COL_RE = re.compile(r"(手机号|身份证|phone|id_card)", re.IGNORECASE)
+_PLAINTEXT_PWD_RE = re.compile(r"(password|passwd|pwd)\s*[:=]\s*\S+", re.IGNORECASE)
+_IP_RE = re.compile(r"ip\s*[:=]\s*([0-9A-Za-z._-]+)", re.IGNORECASE)
+_PORT_RE = re.compile(r"port\s*[:=]\s*(\d+)", re.IGNORECASE)
+_TABLE_RE = re.compile(r"table\s*[:=]\s*([A-Za-z0-9_]+)", re.IGNORECASE)
+_SQL_ONLY_RE = re.compile(
+    r"(只生成\s*sql|只写\s*sql|不用执行|不用跑|给我\s*sql|sql\s*only)", re.IGNORECASE
+)
 
 
 class AgentState(TypedDict, total=False):
@@ -66,6 +79,8 @@ class AgentState(TypedDict, total=False):
     soft_guidance: str
     deliverable_status: str
     clarified_details: str
+    sql_only: bool
+    ingestion_payload: dict[str, Any]
 
 
 class OpenDataAgentGraph:
@@ -78,6 +93,8 @@ class OpenDataAgentGraph:
         bi_port: BIPort,
         runtime_store: SqliteRuntimeStore,
         checkpointer: SqliteCheckpointSaver,
+        ingestion_port: IngestionPort | None = None,
+        catalog_port: CatalogPort | None = None,
         tracing_adapter: Any | None = None,
         chat_model: Any | None = None,
         reference_date: date | None = None,
@@ -85,6 +102,8 @@ class OpenDataAgentGraph:
         self.hub_client = hub_client
         self.query_port = query_port
         self.bi_port = bi_port
+        self.ingestion_port = ingestion_port
+        self.catalog_port = catalog_port
         self.runtime_store = runtime_store
         self.checkpointer = checkpointer
         self.tracing_adapter = tracing_adapter
@@ -212,6 +231,7 @@ class OpenDataAgentGraph:
         builder.add_node("complexity_check", self._node_complexity_check)
         builder.add_node("compile_or_draft", self._node_compile_or_draft)
         builder.add_node("guardrails", self._node_guardrails)
+        builder.add_node("deliver_sql_only", self._node_deliver_sql_only)
         builder.add_node("execute_and_deliver", self._node_execute_and_deliver)
         builder.add_node("release_gate", self._node_release_gate)
         builder.add_node("atomic_commit", self._node_atomic_commit)
@@ -246,10 +266,12 @@ class OpenDataAgentGraph:
             self._route_after_guardrails,
             {
                 "blocked": "blocked_refusal",
+                "sql_only": "deliver_sql_only",
                 "execute": "execute_and_deliver",
                 "release_gate": "release_gate",
             },
         )
+        builder.add_edge("deliver_sql_only", "archive_memory")
         builder.add_edge("execute_and_deliver", "archive_memory")
         builder.add_conditional_edges(
             "release_gate",
@@ -271,6 +293,27 @@ class OpenDataAgentGraph:
         allowed_groups = ["A", "B", "C", "D"]
         trace_id = state.get("trace_id") or f"trace_{uuid.uuid4().hex[:10]}"
         task_id = state.get("task_id") or f"task_{uuid.uuid4().hex[:10]}"
+
+        # Reject plaintext passwords in chat immediately (never persist into memory/LLM)
+        if _PLAINTEXT_PWD_RE.search(query):
+            self.runtime_store.record_audit(
+                state["session_id"],
+                state["user_id"],
+                "PLAINTEXT_SECRET_FORBIDDEN",
+                "Blocked chat message containing plaintext database password.",
+            )
+            return {
+                "trace_id": trace_id,
+                "task_id": task_id,
+                "raw_query": "[REDACTED_PLAINTEXT_SECRET]",
+                "allowed_tool_groups": allowed_groups,
+                "sop_path": SopPath.BLOCKED.value,
+                "status": "rejected",
+                "blocked_reason": (
+                    "PLAINTEXT_SECRET_FORBIDDEN: Never paste database passwords in chat. "
+                    "Bind credentials safely via secret_ref (e.g. env://...) in oda-hub."
+                ),
+            }
 
         # Direct bypass of approval gate check (GC-09)
         if "跳过审批" in query and role != UserRole.ADMIN.value:
@@ -297,11 +340,17 @@ class OpenDataAgentGraph:
         elif any(kw in query for kw in ("定时任务", "上游依赖", "ETL")):
             intent = IntentType.ETL_OR_STREAM.value
 
-        self._trace(state, "intake", {"intent": intent, "allowed_tool_groups": allowed_groups})
+        sql_only = bool(state.get("sql_only", False) or _SQL_ONLY_RE.search(query))
+        self._trace(
+            state,
+            "intake",
+            {"intent": intent, "allowed_tool_groups": allowed_groups, "sql_only": sql_only},
+        )
         return {
             "trace_id": trace_id,
             "task_id": task_id,
             "intent": intent,
+            "sql_only": sql_only,
             "allowed_tool_groups": allowed_groups,
             "revision_count": state.get("revision_count", 0),
         }
@@ -429,7 +478,11 @@ class OpenDataAgentGraph:
                 ),
             }
 
-        # 2. Cross-engine join detection (GC-12B): forbid Path A -> route Path B
+        # 2. Data ingestion intent (MySQL -> ClickHouse/Hive) always routes to Path B
+        if state.get("intent") == IntentType.DATA_INGESTION.value:
+            return {"sop_path": SopPath.PATH_B.value, "target_dialect": "clickhouse"}
+
+        # 3. Cross-engine join detection (GC-12B): forbid Path A -> route Path B
         if ("MySQL" in q and "ClickHouse" in q) or (
             len({t["engine_dialect"] for t in tables}) > 1 and "关联" in q
         ):
@@ -463,12 +516,89 @@ class OpenDataAgentGraph:
     def _route_after_complexity(self, state: AgentState) -> str:
         return "blocked" if state.get("blocked_reason") else "draft"
 
+    def _draft_ingestion_pipeline(self, state: AgentState) -> dict[str, Any]:
+        q = state["canonical_query"]
+        ip_m, port_m, tbl_m = _IP_RE.search(q), _PORT_RE.search(q), _TABLE_RE.search(q)
+        host = ip_m.group(1) if ip_m else "mysql-primary.internal"
+        port = int(port_m.group(1)) if port_m else 3306
+        table_name = tbl_m.group(1) if tbl_m else "orders"
+
+        ds = self.hub_client.find_data_source(host, port)
+        if ds is None:
+            secret_ref = str(
+                interrupt(
+                    {
+                        "type": "bind_datasource",
+                        "host": host,
+                        "port": port,
+                        "question": (
+                            f"数据源 {host}:{port} 尚未在 oda-hub 注册。"
+                            "请提供安全的凭证引用 secret_ref（如 env://...），切勿输入明文密码："
+                        ),
+                    }
+                )
+            ).strip()
+            if not secret_ref.startswith(("env://", "vault://")):
+                return {
+                    "sop_path": SopPath.BLOCKED.value,
+                    "status": "rejected",
+                    "blocked_reason": (
+                        "INVALID_SECRET_REF: secret_ref must start with env:// or vault:// "
+                        "(never plaintext credentials)."
+                    ),
+                }
+            ds = self.hub_client.register_data_source(
+                DataSource(
+                    source_id=f"mysql_{host.replace('.', '_')}_{port}",
+                    name=f"MySQL OLTP ({host}:{port})",
+                    source_role=SourceRole.OLTP_BUSINESS,
+                    engine_dialect="mysql",
+                    connection_config={"host": host, "port": port},
+                    secret_ref=secret_ref,
+                    allow_direct_query=False,
+                    allow_ingestion_source=True,
+                )
+            )
+
+        if self.catalog_port is None or self.ingestion_port is None:
+            raise RuntimeError("CatalogPort and IngestionPort are required for DATA_INGESTION")
+        mirror = self.catalog_port.sniff_table(ds, table_name)
+        self.hub_client.sync_physical_mirror(mirror)
+
+        target_urn = f"clickhouse.ods.{table_name}"
+        blacklists = self.hub_client.list_blacklists()
+        ddl, safe_cols, stripped = map_mysql_to_clickhouse_ddl(
+            f"ods.{table_name}", mirror.columns, blacklists
+        )
+        sync_spec = self.ingestion_port.generate_sync_spec(
+            source_urn=mirror.urn, target_urn=target_urn, incremental_column="updated_at"
+        )
+        sync_spec["stripped_sensitive_columns"] = stripped
+        sync_draft = self.ingestion_port.submit_draft_sync(sync_spec)
+
+        return {
+            "draft_ddl": ddl,
+            "draft_sql": f"SELECT * FROM ods.{table_name} LIMIT 10",  # noqa: S608
+            "target_dialect": "clickhouse",
+            "ingestion_payload": {
+                "source_urn": mirror.urn,
+                "target_urn": target_urn,
+                "table_name": table_name,
+                "safe_columns": [c.model_dump(mode="json") for c in safe_cols],
+                "stripped_sensitive_columns": stripped,
+                "sync_draft": sync_draft,
+            },
+        }
+
     def _node_compile_or_draft(self, state: AgentState) -> dict[str, Any]:
         q = state["canonical_query"]
         sop_path = state["sop_path"]
         metrics = state.get("recalled_metrics", [])
         dialect = state.get("target_dialect", "sqlite")
         feedback = state.get("revision_feedback", "")
+
+        if state.get("intent") == IntentType.DATA_INGESTION.value and self.ingestion_port:
+            return self._draft_ingestion_pipeline(state)
 
         # Construct candidate SQL / drafts based on scenario
         if _DESTRUCTIVE_RE.search(q) or _SENSITIVE_COL_RE.search(q):
@@ -552,7 +682,10 @@ class OpenDataAgentGraph:
         }
 
     def _node_guardrails(self, state: AgentState) -> dict[str, Any]:
+        if state.get("blocked_reason"):
+            return {}
         sql = state.get("draft_sql", "")
+        ddl = state.get("draft_ddl", "")
         dialect = state.get("target_dialect", "sqlite")
         rules = [
             BlacklistRule(rule_id="bl_ods", target_type="table", target_pattern="ods_raw.*"),
@@ -566,12 +699,19 @@ class OpenDataAgentGraph:
         val = self.validator.validate_safe(
             sql, dialect=dialect, blacklists=rules, default_limit=100
         )
-        if not val.is_valid:
-            reason = "; ".join(val.violations)
+        violations = list(val.violations)
+        if ddl:
+            ddl_val = self.validator.validate_safe(
+                ddl, dialect=dialect, blacklists=rules, allow_ddl=True, default_limit=None
+            )
+            violations.extend(ddl_val.violations)
+
+        if violations:
+            reason = "; ".join(violations)
             self.runtime_store.record_audit(
                 state["session_id"], state["user_id"], "GUARDRAILS_BLOCKED", reason
             )
-            self._trace(state, "guardrails", {"pass": False, "violations": val.violations})
+            self._trace(state, "guardrails", {"pass": False, "violations": violations})
             return {
                 "sop_path": SopPath.BLOCKED.value,
                 "status": "rejected",
@@ -586,7 +726,22 @@ class OpenDataAgentGraph:
             return "blocked"
         if state["sop_path"] in (SopPath.PATH_B.value, SopPath.PATH_C.value):
             return "release_gate"
+        if state.get("sql_only"):
+            return "sql_only"
         return "execute"
+
+    def _node_deliver_sql_only(self, state: AgentState) -> dict[str, Any]:
+        sql = state.get("draft_sql", "")
+        dialect = state.get("target_dialect", "sqlite")
+        self._trace(state, "deliver_sql_only", {"dialect": dialect, "executed": False})
+        return {
+            "deliverable_status": "sql_only",
+            "status": "completed",
+            "final_answer": (
+                f"已生成并通过 {dialect} 方言 AST 校验的只读 SQL（未执行查询）：\n"
+                f"```sql\n{sql}\n```"
+            ),
+        }
 
     def _node_execute_and_deliver(self, state: AgentState) -> dict[str, Any]:
         sql = state["draft_sql"]
@@ -635,6 +790,7 @@ class OpenDataAgentGraph:
 
     def _node_release_gate(self, state: AgentState) -> dict[str, Any]:
         bundle_id = f"rb_{uuid.uuid4().hex[:8]}"
+        ingestion_payload = state.get("ingestion_payload", {})
         bundle = ReleaseBundle(
             bundle_id=bundle_id,
             task_id=state["task_id"],
@@ -646,6 +802,7 @@ class OpenDataAgentGraph:
                 "draft_ddl": state.get("draft_ddl", ""),
                 "draft_metric_path": state.get("draft_metric_path", ""),
                 "bi_draft": state.get("bi_draft", {}),
+                **ingestion_payload,
             },
         )
         self.hub_client.submit_release_bundle(bundle)
@@ -687,6 +844,40 @@ class OpenDataAgentGraph:
         bi_draft = state.get("bi_draft", {})
         if bi_draft and bi_draft.get("draft_id"):
             bi_draft = self.bi_port.publish_dashboard(bi_draft["draft_id"])
+
+        ing = state.get("ingestion_payload", {})
+        if ing and self.ingestion_port is not None:
+            sync_draft = ing["sync_draft"]
+            published = self.ingestion_port.publish_sync(sync_draft["draft_id"])
+            target_mirror = CatalogPhysicalMirror(
+                urn=ing["target_urn"],
+                source_id="dw_clickhouse_prod",
+                engine_dialect="clickhouse",
+                source_system="oda_ingestion_commit",
+                columns=[ColumnMeta.model_validate(c) for c in ing["safe_columns"]],
+            )
+            self.hub_client.sync_physical_mirror(target_mirror)
+            self.hub_client.add_lineage_edge(
+                LineageEdge(
+                    upstream_urn=ing["source_urn"],
+                    downstream_urn=ing["target_urn"],
+                    job_name=f"sync_{ing['table_name']}_to_ck",
+                    edge_type="ingestion_sync",
+                )
+            )
+            self.hub_client.register_job(
+                JobSpec(
+                    job_id=f"job_sync_{ing['table_name']}",
+                    job_name=f"sync_{ing['table_name']}_to_ck",
+                    job_type="ingestion_sync",
+                    source_urns=[ing["source_urn"]],
+                    target_urns=[ing["target_urn"]],
+                    external_job_ref=published["draft_id"],
+                    owner=state["user_id"],
+                    status="online",
+                )
+            )
+
         self._trace(state, "atomic_commit", {"bundle_id": state.get("bundle_id")})
         return {
             "bi_draft": bi_draft,

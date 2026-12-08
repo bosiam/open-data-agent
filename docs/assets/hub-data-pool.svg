@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 330" width="1120" height="330" role="img" aria-label="Control Hub Data Pool Dual-Track Convergence">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; stroke: #30363d; stroke-width: 1.5; }
+      .title { fill: #e6edf3; font: 700 17px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .subtitle { fill: #8b949e; font: 400 12px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card-title { fill: #f0f6fc; font: 700 13.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card-sub { fill: #9ca3af; font: 400 11.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .badge { font: 700 10.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .edge-label { fill: #c9d1d9; font: 500 11px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+    </style>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#58a6ff" />
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#3fb950" />
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#bc8cff" />
+    </marker>
+  </defs>
+
+  <rect x="6" y="6" width="1108" height="318" rx="14" class="bg" />
+  <text x="30" y="36" class="title">oda-hub 统一数据资产池 · 三路写入汇聚与上下文双向闭环</text>
+  <text x="30" y="55" class="subtitle">物理镜像与业务覆盖层 1:1 隔离防覆盖；Pull 主动采集兜底 + Push 可选埋点 + Agent 设计态回写</text>
+
+  <!-- Left Column: 3 Sources -->
+  <rect x="30" y="78" width="290" height="66" rx="9" fill="#122033" stroke="#58a6ff" stroke-width="1.5" />
+  <text x="44" y="101" class="card-title">1. 人工维护 / Excel 上传</text>
+  <text x="44" y="121" class="card-sub">指标口径 · 业务注释 · 黑名单 · LLM 策略</text>
+  <text x="44" y="136" class="badge" fill="#79c0ff">写业务覆盖层（高优先级，防同步覆盖）</text>
+
+  <rect x="30" y="158" width="290" height="66" rx="9" fill="#12241c" stroke="#3fb950" stroke-width="1.5" />
+  <text x="44" y="181" class="card-title">2. Pull 定时拉取 &amp; Push 埋点</text>
+  <text x="44" y="201" class="card-sub">CatalogPort/LineagePort 嗅探 · OpenLineage</text>
+  <text x="44" y="216" class="badge" fill="#7ee787">仅 Upsert 物理镜像层（零侵入默认兜底）</text>
+
+  <rect x="30" y="238" width="290" height="66" rx="9" fill="#1f172e" stroke="#bc8cff" stroke-width="1.5" />
+  <text x="44" y="261" class="card-title">3. oda-agent 设计态回写</text>
+  <text x="44" y="281" class="card-sub">指标草案 · SQL 资产 · 静态血缘 · jobs 目录</text>
+  <text x="44" y="296" class="badge" fill="#d2a8ff">仅写 Draft / 经审批后生效（不覆人工项）</text>
+
+  <!-- Center: oda-hub Data Pool -->
+  <rect x="410" y="88" width="320" height="206" rx="12" fill="#161b22" stroke="#58a6ff" stroke-width="2" />
+  <rect x="428" y="102" width="138" height="20" rx="4" fill="#1f3a5f" />
+  <text x="497" y="116" text-anchor="middle" class="badge" fill="#79c0ff">Control &amp; Context Hub</text>
+  <text x="428" y="144" class="card-title">oda-hub 统一数据资产池</text>
+  <text x="428" y="168" class="card-sub">• DATA_SOURCE（OLTP 保护 / OLAP / 上传）</text>
+  <text x="428" y="188" class="card-sub">• 双表目录（Physical Mirror + Business Overlay）</text>
+  <text x="428" y="208" class="card-sub">• 指标口径 · 血缘图谱 · 静态任务目录 (jobs)</text>
+  <text x="428" y="228" class="card-sub">• 黑名单 · 双角色策略 · 分域审批单</text>
+  <text x="428" y="254" class="badge" fill="#79c0ff">MVP: data_pool/*.yaml → 生产: PostgreSQL</text>
+  <text x="428" y="274" class="badge" fill="#8b949e">对外暴露：InProcess / REST OpenAPI / MCP</text>
+
+  <!-- Right: oda-agent -->
+  <rect x="850" y="114" width="236" height="154" rx="12" fill="#1f172e" stroke="#bc8cff" stroke-width="1.8" />
+  <rect x="866" y="128" width="106" height="20" rx="4" fill="#32234d" />
+  <text x="919" y="142" text-anchor="middle" class="badge" fill="#d2a8ff">LangGraph Agent</text>
+  <text x="866" y="170" class="card-title">oda-agent 编排引擎</text>
+  <text x="866" y="194" class="card-sub">• 严禁直连 oda-hub 存储</text>
+  <text x="866" y="214" class="card-sub">• 控制面统一走 HubClient</text>
+  <text x="866" y="234" class="card-sub">• 执行面走 Skills → Adapters</text>
+  <text x="866" y="254" class="badge" fill="#d2a8ff">双向闭环 · 资产持续沉淀</text>
+
+  <!-- Left -> Center arrows -->
+  <path d="M 320 111 L 365 111 L 365 155 L 406 155" fill="none" stroke="#58a6ff" stroke-width="1.6" marker-end="url(#arr-blue)" />
+  <line x1="320" y1="191" x2="406" y2="191" stroke="#3fb950" stroke-width="1.6" marker-end="url(#arr-green)" />
+  <path d="M 320 271 L 365 271 L 365 227 L 406 227" fill="none" stroke="#bc8cff" stroke-width="1.6" marker-end="url(#arr-purple)" />
+
+  <!-- Center <-> Right arrows -->
+  <line x1="730" y1="166" x2="846" y2="166" stroke="#3fb950" stroke-width="1.8" marker-end="url(#arr-green)" />
+  <text x="788" y="156" text-anchor="middle" class="edge-label" fill="#7ee787">Context Recall</text>
+
+  <line x1="850" y1="216" x2="734" y2="216" stroke="#bc8cff" stroke-width="1.8" marker-end="url(#arr-purple)" />
+  <text x="790" y="234" text-anchor="middle" class="edge-label" fill="#d2a8ff">草稿 / 审批单回写</text>
+</svg>

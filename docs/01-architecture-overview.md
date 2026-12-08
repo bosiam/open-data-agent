@@ -19,7 +19,7 @@
 | **安全与门禁** | 双角色 Tool RBAC、黑名单、可配置 SoD 职责分离、禁止物理删除 | 生成审批摘要、驳回后的自动修正方案 |
 | **容错边界** | 重试上限、沙箱超时、成本熔断阈值 | 报错归因后的语句改写与探查顺序调整 |
 
-> **核心信条**：Prompt 会遗忘，**LangGraph 图拓扑、AST 改写器与后台门禁不会遗忘**。
+> **核心信条**：Prompt 会遗忘，**LangGraph 确定性状态机、AST 改写器与后台门禁不会遗忘**（仅复用 `langchain-core` 做模型/工具抽象，不引入黑盒 `AgentExecutor`）。
 
 ---
 
@@ -29,32 +29,11 @@
 
 - **控制与上下文面（`oda-hub`）**：统一纳管数据源、双表目录、血缘、指标口径、记忆、会话、LLM 配置、黑名单与 `Release Bundle` 审批单；
 - **数据与执行面（Skills → SPI Adapters）**：Agent 调用领域 Skill（纯执行层，不耦合后台存储），经可插拔 SPI Adapter 直连数仓、同步引擎、批/流计算、调度与 BI 系统；
-- **血缘与资产双轨回流**：
-  - **设计态回流**：由 `oda-agent` 在交付/发布节点将新指标草案、SQL 资产及静态解析血缘写回 `oda-hub`；
-  - **运行态上报**：生产环境离线/实时作业的真实血缘与物理元数据，由**外部系统通过 OpenLineage 埋点或定时同步**主动上报至 `oda-hub`。
+- **血缘与元数据双轨汇聚（Pull + Push，不强依赖外部埋点改造）**：
+  - **路线 1 · 平台侧主动采集与回写（默认兜底，无需外部配合）**：一方面由 `oda-agent` 在交付/发布节点将新指标、SQL 资产及 `sqlglot` 静态解析血缘写回 `oda-hub`；另一方面由 `oda-hub` 经 `oda-adapters`（`CatalogPort` / `LineagePort`）定时直连数据源/调度 API **主动拉取（Pull）**物理表结构与存量血缘；
+  - **路线 2 · 外部系统主动埋点上报（可选增强）**：对支持或愿意配合的外部计算/调度引擎（如 Spark / Flink / DolphinScheduler），通过 **OpenLineage 埋点或 Webhook（Push）** 实时上报运行态血缘至 `oda-hub` OpenAPI。
 
-```mermaid
-flowchart TB
-    USER["接入层：Portal / CLI / OpenAPI"]
-
-    AGENT["oda-agent 编排内核\nLangGraph StateGraph + Skills"]
-    HUB["oda-hub 控制与上下文面\n数据源 · 目录双表 · 指标 · 血缘 · 审批 · LLM"]
-    SPI["oda-adapters（SPI 适配层）\nQuery · Ingestion · Batch · Stream · BI"]
-
-    subgraph EXT["外部数据系统（平台之外）"]
-        direction LR
-        DW["业务库 & 数据仓库"]
-        COMP["数据同步 & 批流 & 调度"]
-        BI["BI 看板"]
-    end
-
-    USER --> AGENT
-    USER --> HUB
-    AGENT <-->|"HubClient (InProcess / HTTP)\n召回 · 草稿与静态血缘 · 审批"| HUB
-    AGENT --> SPI
-    SPI --> EXT
-    HUB <.-|"OpenLineage 埋点 / 元数据同步"| EXT
-```
+![Open Data Agent 总体架构图](assets/architecture.svg)
 
 ### 为什么采用 Modular Monolith + 双实现 `HubClient`？
 
@@ -68,17 +47,3 @@ flowchart TB
 
 - **多用户多会话并发**：通过 `session_id`（用户对话窗口）与 `thread_id`（LangGraph 执行线程）实现多会话隔离与 SQLite/Postgres 断点持久化，支持跨会话并发执行与审批挂起恢复。
 - **可选业务分组标签（`domain`，默认 `"default"`）**：例如 `trade`、`user`、`product`、`traffic`、`supply_chain`，用于**资产分类展示、上下文召回软优先过滤、以及可选的审批路由归属**；单团队或小规模场景可直接全部归入 `"default"`。
-
----
-
-## 1.5 LangGraph 与 LangChain 分工及依赖边界
-
-> **依赖克制原则**：**只引入 `langgraph` + `langchain-core`（及轻量 OpenAI 兼容协议包 `langchain-openai`），严禁引入重型 `langchain` 全家桶（`langchain-community` / `AgentExecutor` / Legacy Chains）**。
-
-| 组件包 | 采用的能力 | 明确不用的部分 |
-|---|---|---|
-| **`langgraph`**（编排骨架） | `StateGraph` + Conditional Edges（A/B/C 三路径）、`Subgraph` + `Send`（并行诊断）、`interrupt()` + `Command(resume=...)`（追问与发布门禁）、`BaseCheckpointSaver`（绑定 `thread_id` 持久化图状态）、`BaseStore`（个人/组织记忆存储） | — |
-| **`langchain-core`**（模型与工具抽象层） | `BaseChatModel` 统一模型接口、`with_structured_output(Pydantic)` 结构化输出、`@tool` 工具定义、`AnyMessage` 消息契约、`CallbackHandler`（对接 OTel Tracing） | Legacy `Chain` / `LLMChain` / 复杂 `LCEL` 嵌套 |
-| **`langchain-openai`**（协议驱动） | 对接 OpenAI、DashScope、DeepSeek、vLLM、Ollama、SGLang 等所有 OpenAI 兼容协议模型 | — |
-| **`langchain-mcp-adapters`**（M2 可选） | 仅在需要双向接入外部 MCP Tool Server 时按需引入 | — |
-| **明确排除** | — | `langchain` 主包、`langchain-community`、`AgentExecutor`（黑盒 ReAct 循环与平台确定性门禁冲突） |

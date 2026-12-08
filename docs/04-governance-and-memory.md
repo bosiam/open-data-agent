@@ -10,39 +10,15 @@
 
 | 分类 | 触发环节 | 具体拦截 / 审批项 | 裁决方 / 审批人 | 处理方式 |
 |---|---|---|---|---|
-| **一、系统自动门禁**<br>（Auto Guardrails） | `context_match` / `sql_validate` / `guardrails` | 1. **上下文与数据黑名单**：命中禁用表、L3/L4 敏感字段；<br>2. **SQL 与删除禁令**：禁止任何物理删除（`DROP/DELETE/TRUNCATE`）及探查态写操作；<br>3. **成本与质量护栏**：`EXPLAIN` 扫描超阈值、沙箱结果全空或异常暴跌。 | **规则引擎自动裁决**<br>（由后台策略驱动，零人工打扰） | 黑名单/敏感字段直接阻断或脱敏；成本超限强制 `LIMIT` 降级试跑；异常标红附于草稿 |
+| **一、系统自动门禁**<br>（Auto Guardrails） | `context_match` / `sql_validate` / `guardrails` | 1. **上下文与数据黑名单**：命中禁用表、L3/L4 敏感字段；<br>2. **SQL 与删除禁令**：禁止任何物理删除（`DROP/DELETE/TRUNCATE`）及探查态写操作；<br>3. **OLTP 主库与成本护栏**：拦截业务主库（`allow_direct_query=false`）直查、`EXPLAIN` 扫描超阈值或结果异常。 | **规则引擎自动裁决**<br>（由后台策略驱动，零人工打扰） | 黑名单/敏感字段/OLTP 直查直接阻断或脱敏；成本超限强制 `LIMIT` 降级试跑；异常标红附于草稿 |
 | **二、同步对话介入**<br>（Sync `interrupt`） | `clarify` / `context_match` | 1. **严重歧义澄清**：核心指标/时间缺失且无个人偏好默认值；<br>2. **口径冲突确认**：个人非标习惯偏离组织标准口径。 | **需求提问人本人** | 对话态同步 `interrupt()` 追问，用户补充后立即继续 |
-| **三、异步发布门禁**<br>（Single `Release Bundle`） | `release_gate`（仅路径 B/C，路径 A 免审） | **统一合并为一张审批单**，按需覆盖：<br>• 新指标口径注册（路径 C）；<br>• 物理建表 DDL 与计算/调度作业上线；<br>• 对外指标 API 注册发布；<br>• 公开 BI 看板分享；<br>• 用户标签人群包 / 特征组生产上线。 | **管理员 / 审批人（`Admin/Owner`）**（可按 `domain` 标签路由或对接外部审批流） | 异步 `interrupt()` 挂起释放 Worker；审批通过原子生效；驳回带意见退回草稿修正 |
+| **三、异步发布门禁**<br>（Domain Approval Gate / `Release Bundle`） | `domain_approval_gate`（仅路径 B/C 及公共 BI 发布；路径 A 查数/内嵌图表免审） | 支持 **`staged`（企业分域默认）** 与 **`bundled`（小团队可选）** 两种模式：<br>• **Stage ① 指标域**：新指标口径注册（路径 C）；<br>• **Stage ② 数仓/任务域**：物理建表 DDL、异构数据接入（`IngestionPort`）与批/流/调度作业上线；<br>• **Stage ③ 发布出口域**：公开 BI 看板分享、对外指标 API、标签/特征组生产上线。 | **对应域 Owner / 审批人**（`metric_owner` / `data_eng_owner` / `bi_owner`，经 `ApprovalPort` 路由；**绝不由提问用户充当裁判**） | 异步 `interrupt()` 挂起释放 Worker；上游驳回立即 Fail-Fast 局部重修或终止，不触发下游；通过后落地当前阶段并推进下一阶段 |
 
 ---
 
-## 4.2 Release Bundle 异步挂起与恢复时序图（含可配置 SoD 职责分离）
+## 4.2 分阶段异步审批挂起与恢复时序图（支持 `staged` / `bundled` 策略与 SoD）
 
-```mermaid
-sequenceDiagram
-    actor User as 申请人 (User)
-    participant GW as FastAPI Gateway
-    participant AG as oda-agent (LangGraph)
-    participant HUB as oda-hub (数据池 & Checkpointer)
-    actor Admin as 审批人 (Admin/Owner)
-
-    User->>GW: 发起数据交付需求 (路径 B/C)
-    GW->>AG: ainvoke(input, thread_id)
-    Note over AG: 全自动备齐 口径草案 + DDL + 作业草稿 + BI预览 + 护栏报告
-    AG->>HUB: 持久化 ReleaseBundle (status=PENDING, domain)
-    HUB->>Admin: NotificationPort 推送审批卡片 (含预览链接与成本预估)
-    AG-->>HUB: interrupt(bundle) 保存断点快照并释放 Worker
-
-    Admin->>GW: 在 Workbench 或外部审批流点击「通过/驳回」
-    GW->>GW: 校验幂等键与 SoD (生产默认开启 approver != applicant, 本地开发可关闭)
-    GW->>AG: ainvoke(Command(resume=decision), thread_id)
-    alt 审批通过
-        AG->>HUB: atomic_commit (指标生效 + Skills发布作业/BI + 血缘上报)
-        HUB-->>User: 推送交付完成链接与资产归档通知
-    else 审批驳回
-        AG->>AG: 根据驳回意见回到草稿节点修正 (或终止并沉淀 Bad Case)
-    end
-```
+![分阶段异步审批挂起与恢复时序图](assets/approval-sequence.svg)
 
 ---
 
@@ -63,9 +39,9 @@ sequenceDiagram
 | **D. 草稿准备（执行面）** | `ingestion_skill`、`batch_job_skill`、`stream_job_skill`、`bi_skill`（草稿态接口） | `WRITE_DRAFT` | 只写草稿态（含数据接入配置、DDL、作业与 BI 草稿），不影响生产与公开目录 |
 | **E. 生产发布（执行面）** | `commit_metric`、`publish_ingestion`、`publish_job`、`online_schedule`、`publish_bi` | `WRITE_PROD` | **对对话 Agent 物理不可见**，仅在审批通过后由 `atomic_commit` 触发 |
 
-### 3. 极简双角色 Tool RBAC（垂直场景去冗余）
+### 3. 双角色 Tool RBAC
 
-针对垂直数据团队，收敛为 **2 个核心角色**（不引入复杂的 5 角色矩阵与行级 RLS 引擎）：
+面向垂直数据团队，采用简洁清晰的 **2 个核心角色**：
 
 | 角色 | 允许工具范围 | 核心职责 |
 |---|---|---|
@@ -96,7 +72,7 @@ sequenceDiagram
 | 数据类型 | 持久化载体（MVP → 生产） | 写入方与读取场景 |
 |---|---|---|
 | **① 人类对话存档**<br>`sessions` + `task_messages` | SQLite (`oda_runtime.db`) → PostgreSQL（SQLAlchemy） | **后端统一落盘**（绝不依赖前端回调，防断网丢消息）；保存完整回答、图表与执行轨迹，供前端历史列表与审计回放 |
-| **② LangGraph 图状态断点**<br>`checkpoints` | `AsyncSqliteSaver` → `AsyncPostgresSaver` | 绑定 `thread_id` 自动持久化每步图状态，支持 `interrupt()` 跨小时/跨天挂起恢复与服务重启不丢任务 |
+| **② LangGraph 图状态断点**<br>`checkpoints` | `SqliteCheckpointSaver` → `AsyncPostgresSaver` | 绑定 `thread_id` 自动持久化每步图状态，支持 `interrupt()` 跨小时/跨天挂起恢复与服务重启不丢任务 |
 | **③ 多轮上下文滑动摘要**<br>`session_turn_summaries` | SQLite → PostgreSQL | 每轮结束由 `archive_memory` 生成精炼摘要（**原问题 + 口径/计划 + 关键数字结论**），下游 `query_enhance` 仅取最近 5 轮，防 Token 爆炸同时支撑“那华北呢”等指代追问 |
 | **④ 个人长期记忆与组织经验**<br>`user_preferences` + `memory_cases` | LangGraph `BaseStore`（SQLite → `AsyncPostgresStore`） | 个人私有命名空间 `(user_id, "personal_prefs" \| "personal_cases")`；组织共享命名空间 `(domain, "org_shared")`（含审批驳回沉淀的 Bad Case）；个人案例需脱敏并经 `Admin/Owner` 确认后晋升为组织记忆 |
 

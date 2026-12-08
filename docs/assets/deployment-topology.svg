@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 260" width="1120" height="260" role="img" aria-label="Stateless Deployment Topology">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; stroke: #30363d; stroke-width: 1.5; }
+      .title { fill: #e6edf3; font: 700 17px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .subtitle { fill: #8b949e; font: 400 12px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card-title { fill: #f0f6fc; font: 700 13px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card-sub { fill: #9ca3af; font: 400 11.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .badge { font: 700 10.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+    </style>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#58a6ff" />
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#3fb950" />
+    </marker>
+  </defs>
+
+  <rect x="6" y="6" width="1108" height="248" rx="14" class="bg" />
+  <text x="30" y="36" class="title">无状态部署拓扑：Modular Monolith（MVP 单体）→ 按需独立拆服</text>
+  <text x="30" y="55" class="subtitle">同构代码零改动：通过 ODA_HUB_CLIENT_MODE=inprocess | http 在单进程直调与多 Pod 拆分部署间无缝切换</text>
+
+  <!-- Client -->
+  <rect x="30" y="102" width="174" height="96" rx="9" fill="#122033" stroke="#58a6ff" stroke-width="1.5" />
+  <text x="44" y="128" class="card-title">多端入口</text>
+  <text x="44" y="148" class="card-sub">• Portal / CLI</text>
+  <text x="44" y="165" class="card-sub">• 外部审批 Webhook</text>
+  <text x="44" y="182" class="card-sub">• OpenLineage 上报</text>
+
+  <!-- LB -->
+  <rect x="240" y="118" width="114" height="64" rx="9" fill="#161b22" stroke="#8b949e" stroke-width="1.4" />
+  <text x="297" y="146" text-anchor="middle" class="card-title">LB / Ingress</text>
+  <text x="297" y="165" text-anchor="middle" class="card-sub">无状态路由</text>
+
+  <!-- App Pods -->
+  <rect x="392" y="84" width="328" height="132" rx="10" fill="#1f172e" stroke="#bc8cff" stroke-width="1.6" />
+  <rect x="406" y="96" width="160" height="18" rx="4" fill="#32234d" />
+  <text x="486" y="109" text-anchor="middle" class="badge" fill="#d2a8ff">Stateless App Pods</text>
+  <text x="406" y="135" class="card-title">Modular Monolith Pods (MVP)</text>
+  <text x="406" y="155" class="card-sub">• oda-agent + oda-hub 同进程（InProcessHubClient）</text>
+  <text x="406" y="175" class="card-sub">• 大规模拆服：独立扩缩 Agent Worker &amp; Hub API</text>
+  <text x="406" y="198" class="badge" fill="#d2a8ff">幂等键 · 会话锁 · 乐观锁防并发冲突</text>
+
+  <!-- Right Stack: 3 Infra Stores -->
+  <rect x="772" y="76" width="318" height="48" rx="8" fill="#122033" stroke="#58a6ff" stroke-width="1.4" />
+  <text x="786" y="96" class="card-title">CheckpointStore &amp; Hub DB</text>
+  <text x="786" y="114" class="card-sub">MVP: SQLite (oda_runtime.db) → 生产: PostgreSQL</text>
+
+  <rect x="772" y="134" width="318" height="48" rx="8" fill="#261d0d" stroke="#d29922" stroke-width="1.4" />
+  <text x="786" y="154" class="card-title">LockPort（会话串行与发布锁）</text>
+  <text x="786" y="172" class="card-sub">MVP: InMemoryLock → 生产: Redis / Etcd</text>
+
+  <rect x="772" y="192" width="318" height="48" rx="8" fill="#12241c" stroke="#3fb950" stroke-width="1.4" />
+  <text x="786" y="212" class="card-title">SPI Adapters（oda-adapters）</text>
+  <text x="786" y="230" class="card-sub">按需挂载外部数仓 · 同步引擎 · BI · 审批 · OTel</text>
+
+  <!-- Arrows -->
+  <line x1="204" y1="150" x2="236" y2="150" stroke="#58a6ff" stroke-width="1.6" marker-end="url(#arr-blue)" />
+  <line x1="354" y1="150" x2="388" y2="150" stroke="#58a6ff" stroke-width="1.6" marker-end="url(#arr-blue)" />
+  <path d="M 720 128 L 746 128 L 746 100 L 768 100" fill="none" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#arr-blue)" />
+  <line x1="720" y1="158" x2="768" y2="158" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#arr-blue)" />
+  <path d="M 720 184 L 746 184 L 746 216 L 768 216" fill="none" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr-green)" />
+</svg>

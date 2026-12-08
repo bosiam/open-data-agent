@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 560" width="1160" height="560" role="img" aria-label="Open Data Agent Architecture">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; stroke: #30363d; stroke-width: 1.5; }
+      .title { fill: #e6edf3; font: 700 18px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .subtitle { fill: #8b949e; font: 400 12px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card-title { fill: #f0f6fc; font: 700 14px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card-sub { fill: #9ca3af; font: 400 12px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .badge { font: 600 11px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .edge-label { fill: #c9d1d9; font: 500 11.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .edge-label-amber { fill: #f2cc60; font: 500 11.5px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .ext-title { fill: #8b949e; font: 700 13px system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .core-bar { fill: #161b22; stroke: #30363d; stroke-width: 1.2; }
+    </style>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#58a6ff" />
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#3fb950" />
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#bc8cff" />
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d29922" />
+    </marker>
+  </defs>
+
+  <!-- Outer Canvas -->
+  <rect x="6" y="6" width="1148" height="548" rx="14" class="bg" />
+
+  <!-- Header -->
+  <text x="32" y="38" class="title">Open Data Agent · 双平面解耦总体架构（控制面 + 执行面）</text>
+  <text x="32" y="58" class="subtitle">Modular Monolith · Zero Vendor Lock-in · oda-agent 与 oda-hub 平级隔离，外部数据系统独立于平台之外</text>
+  <line x1="32" y1="72" x2="1128" y2="72" stroke="#21262d" stroke-width="1" />
+
+  <!-- Column 1: Entry Layer -->
+  <rect x="32" y="190" width="150" height="120" rx="10" fill="#161b22" stroke="#58a6ff" stroke-width="1.5" />
+  <rect x="44" y="202" width="56" height="20" rx="4" fill="#1f3a5f" />
+  <text x="72" y="216" text-anchor="middle" class="badge" fill="#79c0ff">接入层</text>
+  <text x="44" y="246" class="card-title">用户与管理员</text>
+  <text x="44" y="268" class="card-sub">• Web Portal / CLI</text>
+  <text x="44" y="286" class="card-sub">• FastAPI OpenAPI</text>
+  <text x="44" y="304" class="card-sub">• 可选 MCP Server</text>
+
+  <!-- Column 2 Top: oda-agent -->
+  <rect x="242" y="96" width="290" height="126" rx="10" fill="#121d2f" stroke="#58a6ff" stroke-width="1.8" />
+  <rect x="256" y="108" width="94" height="20" rx="4" fill="#1f3a5f" />
+  <text x="303" y="122" text-anchor="middle" class="badge" fill="#79c0ff">执行编排内核</text>
+  <text x="256" y="150" class="card-title">oda-agent（LangGraph 编排）</text>
+  <text x="256" y="172" class="card-sub">• StateGraph（A/B/C 三路径 + 诊断子图）</text>
+  <text x="256" y="190" class="card-sub">• interrupt() / Command 挂起与恢复</text>
+  <text x="256" y="208" class="card-sub">• 纯执行 Skills · SQLite 运行时持久化</text>
+
+  <!-- Column 2 Bottom: oda-hub -->
+  <rect x="242" y="302" width="290" height="128" rx="10" fill="#1d162b" stroke="#bc8cff" stroke-width="1.8" />
+  <rect x="256" y="314" width="112" height="20" rx="4" fill="#32234d" />
+  <text x="312" y="328" text-anchor="middle" class="badge" fill="#d2a8ff">控制与上下文面</text>
+  <text x="256" y="356" class="card-title">oda-hub（统一后台数据池）</text>
+  <text x="256" y="378" class="card-sub">• 数据源管理 · 物理镜像 / 业务覆盖双表</text>
+  <text x="256" y="396" class="card-sub">• 指标口径池 · 血缘池 · 个人 / 组织记忆</text>
+  <text x="256" y="414" class="card-sub">• 双角色 RBAC · 黑名单 · Release 审批 · LLM</text>
+
+  <!-- Column 3: oda-adapters -->
+  <rect x="594" y="96" width="218" height="126" rx="10" fill="#12241c" stroke="#3fb950" stroke-width="1.8" />
+  <rect x="608" y="108" width="82" height="20" rx="4" fill="#1b4332" />
+  <text x="649" y="122" text-anchor="middle" class="badge" fill="#7ee787">SPI 适配层</text>
+  <text x="608" y="150" class="card-title">oda-adapters</text>
+  <text x="608" y="172" class="card-sub">• QueryPort / SandboxPort</text>
+  <text x="608" y="190" class="card-sub">• IngestionPort（异构接入）</text>
+  <text x="608" y="208" class="card-sub">• Batch / Stream / Scheduler / BI</text>
+
+  <!-- Column 4: Independent External Data Systems -->
+  <rect x="870" y="92" width="258" height="338" rx="12" fill="#161b22" stroke="#6e7681" stroke-width="1.5" stroke-dasharray="6,4" />
+  <text x="999" y="116" text-anchor="middle" class="ext-title">外部数据系统（平台之外）</text>
+
+  <rect x="888" y="132" width="222" height="84" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1.2" />
+  <text x="902" y="156" class="card-title">业务库 &amp; 数据仓库</text>
+  <text x="902" y="178" class="card-sub">OLTP：MySQL / PostgreSQL</text>
+  <text x="902" y="196" class="card-sub">OLAP：ClickHouse / Trino / Hive</text>
+
+  <rect x="888" y="232" width="222" height="84" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1.2" />
+  <text x="902" y="256" class="card-title">数据同步 &amp; 批流 &amp; 调度</text>
+  <text x="902" y="278" class="card-sub">SeaTunnel / DataX / Flink CDC</text>
+  <text x="902" y="296" class="card-sub">Spark / Flink / DolphinScheduler</text>
+
+  <rect x="888" y="332" width="222" height="80" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1.2" />
+  <text x="902" y="356" class="card-title">BI 看板 &amp; 可视化</text>
+  <text x="902" y="378" class="card-sub">Superset / Metabase / 自研 BI</text>
+  <text x="902" y="396" class="card-sub">私有草稿预览 · 审批后公开</text>
+
+  <!-- Edges: Entry -> oda-agent & oda-hub -->
+  <path d="M 182 228 L 212 228 L 212 158 L 240 158" fill="none" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#arrow-blue)" />
+  <path d="M 182 272 L 212 272 L 212 366 L 240 366" fill="none" stroke="#bc8cff" stroke-width="1.8" marker-end="url(#arrow-purple)" />
+
+  <!-- Edge: oda-agent <-> oda-hub via HubClient -->
+  <line x1="387" y1="226" x2="387" y2="298" stroke="#bc8cff" stroke-width="1.8" marker-start="url(#arrow-purple)" marker-end="url(#arrow-purple)" />
+  <rect x="275" y="244" width="224" height="36" rx="6" fill="#161b22" stroke="#30363d" stroke-width="1" />
+  <text x="387" y="259" text-anchor="middle" class="edge-label">HubClient（InProcess | HTTP）</text>
+  <text x="387" y="274" text-anchor="middle" class="card-sub">上下文召回 · 草稿与静态血缘 · 审批</text>
+
+  <!-- Edge: oda-agent -> oda-adapters -->
+  <line x1="532" y1="158" x2="590" y2="158" stroke="#3fb950" stroke-width="1.8" marker-end="url(#arrow-teal)" />
+  <text x="561" y="148" text-anchor="middle" class="edge-label">调用执行</text>
+
+  <!-- Edges: oda-adapters -> External Systems -->
+  <line x1="812" y1="158" x2="884" y2="158" stroke="#3fb950" stroke-width="1.8" marker-end="url(#arrow-teal)" />
+  <path d="M 812 174 L 842 174 L 842 274 L 884 274" fill="none" stroke="#3fb950" stroke-width="1.6" marker-end="url(#arrow-teal)" />
+  <path d="M 812 190 L 832 190 L 832 372 L 884 372" fill="none" stroke="#3fb950" stroke-width="1.6" marker-end="url(#arrow-teal)" />
+
+  <!-- Pull Edge: oda-hub -> oda-adapters (Scheduled Metadata & Lineage Pull, Zero External Instrumentation) -->
+  <path d="M 532 326 L 703 326 L 703 226" fill="none" stroke="#58a6ff" stroke-width="1.7" stroke-dasharray="5,3" marker-end="url(#arrow-blue)" />
+  <rect x="572" y="276" width="236" height="34" rx="6" fill="#121d2f" stroke="#58a6ff" stroke-width="1" />
+  <text x="690" y="291" text-anchor="middle" class="edge-label">路线 1（Pull）：定时拉取元数据与血缘</text>
+  <text x="690" y="305" text-anchor="middle" class="card-sub">经 Adapter 主动采集，无需外部系统埋点</text>
+
+  <!-- Push Edge: External Systems -.-> oda-hub (Optional OpenLineage Push) -->
+  <path d="M 870 398 L 536 398" fill="none" stroke="#d29922" stroke-width="1.8" stroke-dasharray="6,4" marker-end="url(#arrow-amber)" />
+  <rect x="572" y="378" width="236" height="36" rx="6" fill="#211b0d" stroke="#d29922" stroke-width="1" />
+  <text x="690" y="393" text-anchor="middle" class="edge-label-amber">路线 2（Push）：OpenLineage 埋点上报</text>
+  <text x="690" y="407" text-anchor="middle" class="card-sub">外部引擎可配合时实时回流运行态血缘</text>
+
+  <!-- Bottom Foundation Strip: oda-core -->
+  <rect x="32" y="468" width="1096" height="62" rx="10" class="core-bar" />
+  <rect x="48" y="489" width="76" height="22" rx="4" fill="#21262d" stroke="#484f58" stroke-width="1" />
+  <text x="86" y="504" text-anchor="middle" class="badge" fill="#e6edf3">oda-core</text>
+  <text x="140" y="494" class="card-title">共享内核与安全底线（零厂商 / 零框架耦合，被上方各包单向依赖）</text>
+  <text x="140" y="514" class="card-sub">Pydantic 领域模型 · SPI Protocol 契约 · SecretCipher (Fernet 加密脱敏) · SqlglotValidator (多方言 L1 AST 禁删与黑名单护栏)</text>
+</svg>

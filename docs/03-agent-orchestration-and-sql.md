@@ -6,47 +6,15 @@
 
 ## 3.1 端到端主业务与三路径执行流程图（`StateGraph`）
 
-控制面操作（上下文召回、草稿回流、审批单）通过 `HubClient` 走 `oda-hub`，执行面操作（查数、批/流作业草稿、BI 预览）通过 **领域 Skills → SPI Adapters** 直连外部引擎，按语义与表就绪度自动分流：
+控制面操作（上下文召回、草稿回流、分域审批单）通过 `HubClient` 走 `oda-hub`，执行面操作（查数、数据接入、批/流作业草稿、BI 预览）通过 **领域 Skills → SPI Adapters** 直连外部引擎。**`complexity_check` 先显式分流为 Path A / B / C 三条路径**，各阶段产物统一过 `guardrails` 硬门禁后再按条件边四路分流（`blocked` / `sql_only` / `execute` / `approval_gate`），图中显式标明 **LLM 推理**、**确定性代码（0 LLM）** 与 **人工介入（`interrupt`）**：
 
-```mermaid
-flowchart TD
-    START(["用户输入自然语言需求"]) --> INTAKE["intake: 意图分类 + 注入双角色RBAC与Skill摘要"]
-    INTAKE --> QE["query_enhance: 结合当前时间与多轮滑动摘要生成 canonical_query (绝对日期/指代消解, 严禁猜表)"]
-    QE --> CLARIFY{"是否严重歧义且无默认假设?"}
-    CLARIFY -- "是" --> INT_CLARIFY["interrupt: 同步追问澄清"]
-    INT_CLARIFY --> MATCH
-    CLARIFY -- "否" --> MATCH["context_match: 按意图路由调Hub Context Recall (指标阈值检测 + 表召回 + 列精确捞取 + 按需血缘/任务/看板)"]
+![Open Data Agent LangGraph StateGraph 执行流程图](assets/stategraph-flow.svg)
 
-    MATCH --> ROUTE{"complexity_check: 路径自动判定 (含跨引擎检测)"}
+### 3.1.0 三路径入口与分阶段域审批 Loop（Fail-Fast · SoD 职责分离）
 
-    ROUTE -- "诊断类: 异动/质量排查" --> DIAG["进入只读并行诊断子图 (见 §3.3)"]
-    DIAG --> END_NODE(["返回结论"])
+在真实企业治理中，**指标、数仓建表/任务、公共 BI 看板分别归属不同专业团队**，发起需求的用户只能做意图澄清（`clarify`），**绝不充当资产合不合理的裁判**。因此 `Path B / C` 采用 **「分阶段推进 Loop」**：上游阶段经对应域 Owner 审批通过并落地后，才进入下一阶段；一旦上游被驳回，立刻局部重修或终止，**绝不浪费 Token 生成下游草稿，也绝不发无效审批单打扰下游团队**：
 
-    ROUTE -- "路径 A: 同引擎现表足且指标已注册" --> PA_COMPILE["semantic_compile: 语义层编译 + 目标方言转译"]
-    PA_COMPILE --> PA_SANDBOX["sandbox_exec: SqlEngine校验 + query_skill 沙箱只读执行"]
-    PA_SANDBOX --> PA_BI["bi_create_draft: bi_skill 生成私有预览 / 返回结果"]
-    PA_BI --> DELIVER
-
-    ROUTE -- "路径 B: 指标已有, 缺加工表/跨引擎/需建作业" --> PB_DRAFT["draft_pipeline: 按需懒加载血缘与已有任务, 生成方言DDL/批流作业草稿 + BI/API草稿"]
-    ROUTE -- "路径 C: 指标缺失, 全链路新建" --> PC_METRIC["draft_metric_spec: 生成指标口径草案并回写Hub"]
-    PC_METRIC --> PB_DRAFT
-
-    PB_DRAFT --> SQL_VAL["sql_validate: L1 方言AST + 可选L2 Calcite + L3 引擎Explain"]
-    SQL_VAL -- "报错且重试未超限" --> PB_DRAFT
-    SQL_VAL -- "校验通过" --> GUARD["guardrails: 黑名单 / L3-L4敏感 / 成本 / 量级自动门禁"]
-
-    GUARD -- "命中红线阻断" --> BLOCKED["安全拦截或降级LIMIT试跑"]
-    GUARD -- "通过" --> GATE["release_gate: 生成 Release Bundle 并 interrupt 等待单次审批"]
-
-    GATE -- "审批通过 Command(resume)" --> COMMIT["atomic_commit: Hub生效指标 + Skills发布作业/BI + 上报血缘"]
-    GATE -- "审批驳回 Command(resume)" --> REVISE{"可自动修正?"}
-    REVISE -- "是" --> PB_DRAFT
-    REVISE -- "否" --> ARCHIVE
-
-    COMMIT --> DELIVER["deliver: 记录Deliverable并上报血缘"]
-    DELIVER --> ARCHIVE["archive_memory: 回流精炼多轮摘要与Bad Case至Hub"]
-    ARCHIVE --> END_NODE
-```
+![Open Data Agent 分阶段域审批 Loop 详图](assets/staged-pipeline-loop.svg)
 
 > **核心工程约束**：
 > 1. **`canonical_query` 单点真相**：`query_enhance` 必须将相对时间（“上个月”“近 7 天”）换算为绝对日期区间，并消解多轮指代（“那华北呢”），**严禁在此阶段猜测表名/字段名**；下游所有召回、编译与校验统一消费 `canonical_query`。
@@ -67,65 +35,52 @@ flowchart TD
 | **异常排查 / 波动归因** | ✅ | ✅ | ✅ 可选（定位受损看板） | ✅ 查上游任务故障与表就绪度 | ✅ |
 | **元数据问答**（如“某表下游有哪些任务”） | 按问句指向 | 按问句指向 | 按问句指向 | ✅ | ❌ |
 
-| 路径 | 触发条件 | 过程特征 | 门禁次数 |
+| 路径 | 触发条件 | 过程特征 | 门禁与审批策略 |
 |---|---|---|---|
-| **路径 A · 轻量** | 指标已注册 **且** 同引擎现有表字段完备 | 语义编译与方言转译 → 沙箱执行 → 返回结果或私有预览 | **0 次（免审直出）** |
-| **路径 B · 中量** | 指标已注册 **但** 缺加工表/需跨引擎同步/需建作业 | 懒加载血缘与已有任务 → 自动备齐 DDL、作业与 BI/API 草稿 | **1 次（Release Bundle）** |
-| **路径 C · 重量** | 指标未注册（或口径冲突） | 先生成口径草案，再备齐下游草稿，合并送审 | **1 次（Release Bundle）** |
+| **路径 A · 轻量** | 指标已注册 **且** 同引擎现有表字段完备 | 语义编译与方言转译 → `guardrails` 校验 → `sql_only` 直出 SQL（0 次 DB 触达）或沙箱执行返回 **表格 / 对话内嵌图表（ECharts/Vega-Lite JSON，免外部 BI）** / 私有 BI 草稿 | **0 次（免审直出）** |
+| **路径 B · 中量** | 指标已注册 **但** 缺加工表/需跨引擎同步/需建作业 | 阶段队列 `[② 建表/作业 → ③ 查询/BI]`：先过 **数仓/运维负责人审批** 并建表回填 → 再进入 ③（查数/内嵌图表免审直出，发布公共 BI 路由 BI 管理员） | **分阶段域审批（`staged` 默认）**；小团队可配 `bundled` 合并 1 次 |
+| **路径 C · 重量** | 指标未注册（或口径冲突） | 阶段队列 `[① 新指标 → ② 建表/作业 → ③ 查询/BI]`：**① 先过指标治理负责人审批**（驳回即 Fail-Fast，绝不触发 ②③）→ 通过落地后再依次推进 ②、③ 并最终出数 | **分阶段域审批（`staged` 默认）**；小团队可配 `bundled` 合并 1 次 |
 
 ---
 
 ## 3.2 双轨 SQL 生成、多方言适配与多层校验闭环
 
-平台严格区分 **“语义查询编译”** 与 **“物理作业/探索 SQL 生成”**，并在全链路原生支持多数据仓库方言（MySQL / ClickHouse / Trino(Presto) / Spark / Hive / StarRocks / Flink SQL）：
+本节是主图 **`STAGE 2（Path A/B/C 草稿节点）→ 6. sql_validate & guardrails（含 Loop 1）`** 的内部实现展开。
 
-```mermaid
-flowchart LR
-    INTENT["用户意图"] --> MODE{"需求形态"}
-    MODE -- "标准指标查询 (路径 A / BI / API)" --> AST["LLM 仅输出 SemanticQueryAST (指标+维度+过滤+粒度)"]
-    AST --> SEM["SemanticPort 编译标准 AST → SqlEnginePort.transpile(write=target_dialect)"]
-    MODE -- "复杂加工 / ETL / 多维归因 (路径 B/C/诊断)" --> LLM_SQL["tier_reasoning 注入 target_dialect + Dialect Hints + 裁剪Schema 生成目标方言 SQL"]
+### 3.2.1 为什么要做“双轨”，而不是全让 LLM 直接写 SQL？
 
-    SEM --> L1["L1 校验 (SqlglotValidator · 按 target_dialect 解析): 语法 / 禁止写删改 / 黑名单表列抽取 / 注入LIMIT"]
-    LLM_SQL --> L1
-    L1 --> L2{"是否启用 L2 静态强校验?"}
-    L2 -- "企业模式 (CalciteSidecar)" --> CALC["CalciteSidecarValidator: 结合目录元数据做类型推导与RelNode检查"]
-    L2 -- "轻量模式 (默认)" --> L3
-    CALC --> L3["L3 预检 (QueryPort / ComputePort.explain): 目标引擎真实执行计划与扫描行数预估"]
-    L3 -- "报错且未超重试上限" --> FIX["结构化错误回喂 LLM 自动修正"] --> L1
-    L3 -- "通过" --> EXEC["进入沙箱执行或 Release Bundle 草稿"]
-```
+企业级 Data Agent 在 SQL 生成上存在一对天然矛盾：
+- **纯 Text-to-SQL（全靠 LLM 裸写）的死穴**：**口径漂移与幻觉**。同一个“净 GMV”，LLM 今天记得剔除测试单、明天忘了剔除退款单，或者把 `paid_at` 错写成 `created_at`，导致业务与财务数据对不上；
+- **纯语义层（只许选预定义指标）的死穴**：**覆盖不了开放探索与数仓研发**。一旦遇到临时明细查数、复杂窗口留存计算、或建表 DDL / ETL 加工，语义层就会彻底卡死。
 
-### 3.2.1 多存储引擎与方言处理规则
-1. **表级绑定 `engine_dialect`**：每张物理表在 `catalog_physical_mirrors` 中明确标注方言（如 `mysql`、`clickhouse`、`trino`、`spark`、`hive`、`starrocks`、`flink`）。
-2. **路径 A（语义编译）**：`SemanticPort` 先产出方言无关的标准查询 AST，再由 `SqlEnginePort.transpile(write=target_dialect)` 通过 `sqlglot` 确定性转译为目标方言（自动处理日期函数 `DATE_SUB / toDate / date_add`、反引号/双引号、分页与字符串拼接差异）。
-3. **路径 B/C（LLM 物理 SQL 生成）**：Prompt 显式注入 `target_dialect` 及该引擎的简短 **Dialect Hints**（如 ClickHouse 的 `FINAL` / `argMax`、Presto/Trino 的 `APPROX_DISTINCT`、Spark/Hive 的分区剪枝写法），生成后由 `SqlglotValidator(dialect=target_dialect)` 校验并交目标引擎 `EXPLAIN`。
-4. **跨存储引擎 Join 与异构数据接入（EL）**：
-   - 若召回的候选表分属不同引擎（如 MySQL 维表 + ClickHouse 明细表），`complexity_check` **禁止走路径 A 直接单库查询**，自动路由至 **路径 B/C**——优先选择已配置的联邦查询引擎（如 Trino），或通过 **`ingestion_skill` → `IngestionPort`** 生成跨库数据接入草案；
-   - **异构数据接入规范（如业务 MySQL → ClickHouse / Hive）**：严禁让 Agent 写 Python 脚本拉取大表搬运，而是由 `ingestion_skill` 自动完成 **目标表 DDL 跨方言类型映射**（如 MySQL `DATETIME/DECIMAL` → ClickHouse `MergeTree + ORDER BY` 或 Hive `ORC + dt 分区`）+ **同步任务配置草案**（全量/增量字段或 CDC、并发限流、L3/L4 敏感列自动剔除/脱敏）+ **调度草稿**，经 `Release Bundle` 审批后原子下发至专业同步引擎（SeaTunnel / DataX / Flink CDC 等）并回写源表到目标表的血缘。
+因此平台采用 **双轨制**：**确定性标准指标走轨道 1（零口径幻觉），开放查数与建表/ETL 走轨道 2（保留灵活度）**，两条轨道最终**统一收口到同一套 L1/L2/L3 硬校验护栏**：
 
-- **关于是否使用 Apache Calcite 的架构决策**：
-  - **不将 JVM 硬嵌入 Python 核心进程**，保持开源内核轻量可单机秒启；
-  - 通过 **`SqlEnginePort`** 统一抽象：默认开箱使用纯 Python 毫秒级 **`SqlglotValidator`**（负责多方言 AST 解析/转译、只读/禁止删除安全拦截、黑名单校验与 `LIMIT` 改写）+ 目标引擎 `EXPLAIN` 预检；
-  - 当企业场景需要跨异构引擎严格类型推导、Flink UDF 签名校验、列级血缘解析或 `RelNode` 优化时，按需挂载独立 **`CalciteSidecarValidator`（可选 JVM Sidecar）**。
+![双轨 SQL 生成与多层校验闭环](assets/dual-track-sql.svg)
+
+### 3.2.2 两条轨道具体怎么做？（含执行示例）
+
+| 维度 | 轨道 1 · 语义确定性编译（Semantic Compile） | 轨道 2 · 物理 SQL / DDL 生成（Physical Draft） |
+|---|---|---|
+| **对应主图节点** | `Path A` 标准指标查数、`Stage ③` 指标出数 / BI | `Path B / C`（`Stage ②` 建表·ETL）、`Path A` 开放式明细/归因查数 |
+| **触发条件** | `3. context_match` 命中已注册标准指标，且绑定表字段完备 | 未命中标准指标，或需要生成建表 DDL / 同步配置 / 复杂加工 SQL |
+| **LLM 负责什么** | **不写 SQL**，只输出极简 JSON `SemanticQueryAST`（如 `{metric: "net_gmv", dims: ["region"], date: ["2026-03-01", "2026-03-31"]}`） | 结合 `target_dialect` + 方言提示（Dialect Hints）+ 裁剪 Schema，直接生成目标方言 DDL / SQL |
+| **代码负责什么** | 1. `SemanticPort` 从 `oda-hub` 取出官方口径公式、必带过滤条件（如 `is_test=0 AND status='PAID'`）和标准 Join，**确定性拼出标准 SQL**；<br>2. `sqlglot` 读取目标表的 `engine_dialect`（如 `clickhouse` / `hive`），自动转译日期函数（`DATE_SUB` ↔ `toDate`）、引号和分页语法 | 1. 仅注入当前引擎的简短 Dialect Hints（如 ClickHouse 的 `FINAL/argMax`、Hive 的 `dt` 分区剪枝），防模型写错方言；<br>2. 跨库数据接入（如 MySQL → ClickHouse）**严禁写 Python 拉大表**，改由 `ingestion_skill` 做确定性类型映射（如 `DATETIME/DECIMAL → MergeTree`）并自动剔除 L3/L4 敏感列 |
+| **核心收益** | **口径 100% 确定、零幻觉**；底表从 MySQL 迁移到 ClickHouse 时口径无需重写 | 覆盖明细探查、复杂 ETL、异构建表等语义层无法表达的场景 |
+
+### 3.2.3 统一收口：L1 / L2 / L3 多层校验与 Loop 1 报错自愈
+
+无论轨道 1 还是轨道 2 产出的 SQL / DDL，**严禁直连数据库执行**，必须按顺序经过主图 **`6. sql_validate & guardrails`**：
+
+1. **L1 · `SqlglotValidator`（必选，纯 Python 毫秒级）**：按目标表 `engine_dialect` 解析真实 AST——硬拦截 `DROP / DELETE / TRUNCATE` 与未授权写操作、抽取全部表名/列名核对黑名单与 L3/L4 敏感策略、自动注入安全 `LIMIT`。
+2. **L2 · `CalciteSidecarValidator`（可选，企业强类型模式）**：**不将 Apache Calcite JVM 硬嵌入 Python 核心进程**（保持开源内核轻量可单机秒启）；默认 L1 + L3 已覆盖绝大多数场景，仅在企业需要跨异构引擎严格类型推导、Flink UDF 签名校验或 `RelNode` 优化时，按需外挂独立 JVM Sidecar。
+3. **L3 · 目标引擎 `EXPLAIN` 预检（`QueryPort / BatchComputePort.explain`）**：真正执行前先让目标数仓跑一次执行计划，验证真实权限、表分区与扫描行数预估，防止全表扫描打垮线上集群。
+4. **Loop 1 · 报错回喂自愈**：上述任一层校验失败时，将**结构化错误位置与引擎报错原文**回喂生成节点自动修正（MVP 最多 1 次，生产最多 3 次），超限则终止并向用户返回清晰原因。
 
 ---
 
 ## 3.3 异动分析并行诊断子图（`Subgraph + Send`，v0.3 启用）
 
-面对“今天 DAU 怎么突然跌了 20%？”等探索型问题，主图不走发布审批，而是路由至只读并行诊断子图：
-
-```mermaid
-flowchart TD
-    D_IN["诊断入口: 提取异常指标与时间窗口"] --> FANOUT["LangGraph Send 并行扇出"]
-    FANOUT --> W1["Worker 1: 查询昨夜调度与计算任务是否失败/延迟"]
-    FANOUT --> W2["Worker 2: 查询Hub血缘池核查上游表分区完整性"]
-    FANOUT --> W3["Worker 3: 沙箱执行按渠道/端/地域下钻对比SQL"]
-    W1 --> REDUCE["Reducer 节点: 交叉验证证据, 区分管道故障 vs 真实业务波动"]
-    W2 --> REDUCE
-    W3 --> REDUCE
-    REDUCE --> D_OUT(["输出根因诊断报告与修复建议"])
-```
+面对“今天 DAU 怎么突然跌了 20%？”等探索型问题，主图 `4. complexity_check` 走右上角只读旁路（免审批），通过 LangGraph `Send` 并行扇出 3 个只读 Worker：**① 查询昨夜调度/作业是否失败或延迟**、**② 查 `oda-hub` 血缘核查上游表分区完整性**、**③ 沙箱按渠道/端/地域下钻对比 SQL**，最后由 Reducer 交叉验证证据，区分 **“管道故障”** 与 **“真实业务波动”** 并输出根因报告。
 
 ---
 

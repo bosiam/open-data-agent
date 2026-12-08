@@ -10,7 +10,11 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from langgraph.types import Command
-from oda_adapters.local_adapters import SqliteQueryAdapter
+from oda_adapters.local_adapters import (
+    MockIngestionAdapter,
+    MockMySqlCatalogAdapter,
+    SqliteQueryAdapter,
+)
 from oda_adapters.mock_adapters import JsonlFileTracingAdapter, MockBIAdapter
 from oda_agent.graph import OpenDataAgentGraph
 from oda_agent.model_router import BuiltinLangChainRouter
@@ -43,6 +47,7 @@ class ChatRequest(BaseModel):
     thread_id: str | None = None
     user_id: str = "u_user_1"
     user_role: UserRole = UserRole.USER
+    sql_only: bool = False
     resume_clarify: str | None = None
 
 
@@ -97,6 +102,8 @@ def build_runtime(
         hub_client=hub_client,
         query_port=query_port,
         bi_port=bi_port,
+        ingestion_port=MockIngestionAdapter(),
+        catalog_port=MockMySqlCatalogAdapter(),
         runtime_store=runtime_store,
         checkpointer=checkpointer,
         tracing_adapter=tracer,
@@ -148,6 +155,7 @@ def create_app(runtime: GatewayRuntime | None = None) -> FastAPI:
                     "thread_id": thread_id,
                     "user_id": req.user_id,
                     "user_role": req.user_role.value,
+                    "sql_only": req.sql_only,
                     "raw_query": req.query,
                 },
                 config=cfg,
