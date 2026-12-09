@@ -3,7 +3,7 @@
 中文文档 | [English](README_en.md)
 
 <p>
-  <img src="https://img.shields.io/badge/L1--L3%20Tests-70%2F70%20PASSED-2ea44f?style=flat" alt="Tests" />
+  <img src="https://img.shields.io/badge/L1--L3%20Tests-64%2F64%20PASSED-2ea44f?style=flat" alt="Tests" />
   <img src="https://img.shields.io/badge/Quant%20Eval-15%2F15%20%28100%25%29-2ea44f?style=flat" alt="Quant Eval" />
   <img src="https://img.shields.io/badge/Live%20Gemini%20Eval-8%2F8%20PASSED-0969da?style=flat" alt="Live Gemini Eval" />
   <img src="https://img.shields.io/badge/Blacklist%20Leak-0%25-2ea44f?style=flat" alt="Security" />
@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat" alt="License" />
 </p>
 
-> **面向企业级生产治理的开源数据智能体平台** —— 解决传统 Text-to-SQL 方案中 **口径漂移、直查 OLTP 主库、敏感列/密码泄漏、审批越权与黑盒难排障** 五大落地死穴。
+> **面向企业级生产治理的开源数据智能体平台** —— 解决传统 Text-to-SQL 方案中 **口径漂移、重查受限业务库、敏感列/密码泄漏、审批越权与黑盒难排障** 五大落地死穴。
 > 基于 **LangGraph 确定性状态机** + **控制面（`oda-hub`）/ 执行面（Skills → SPI Adapters）双平面解耦**，纯 Python 轻量内核，无需重型中间件，3 分钟本地可跑通完整测试、量化评测与交互式 CLI。
 
 ---
@@ -21,10 +21,10 @@
 | 核心难题 | 传统纯 LLM 方案的局限 | Open Data Agent 架构方案 |
 |---|---|---|
 | **口径一致性** | 每次自由生成 SQL，同一指标跨轮次容易口径漂移 | **双轨编译**：标准指标走确定性编译（0 幻觉），开放查数与 DDL/ETL 走 `tier_sql` + 方言提示 + L1 AST 护栏 |
-| **生产安全边界** | 依赖提示词软约束，存在误删表、越权查敏感列风险 | **代码级硬门禁**：AST 禁删、入口明文密码脱敏拦截、黑名单表与 L3/L4 敏感列物理剔除、OLTP 主库保护 |
+| **生产安全边界** | 依赖提示词软约束，存在误删表、越权查敏感列风险 | **代码级硬门禁**：AST 禁删、入口明文密码脱敏拦截、黑名单表与 L3/L4 敏感列物理剔除、受限业务库保护（`allow_direct_query=false`） |
 | **资产变更治理** | 问答直接写生产或缺乏分域审批职责分离 | **分阶段域审批 Loop（Fail-Fast + SoD）**：`metric_owner → data_eng_owner → bi_owner` 逐级过审，上游驳回即止 |
 | **全链路可观测** | 执行链路黑盒，路由、延迟与报错难以定位 | **全节点轨迹监控**：每轮输出 `[Trace <id>]` 路径与耗时，支持 `/trace` 可读时间线与 **Langfuse** 零侵入对接 |
-| **量化评测与防回归** | 缺乏客观评测指标与 Badcase 回归闭环 | **四层验证金字塔**：70 项 0-Token 确定性测试（8 条节点轨迹 + AST 架构门禁）+ 15 项量化评测 + `BC-01`~`BC-04` 闭环 |
+| **量化评测与防回归** | 缺乏客观评测指标与 Badcase 回归闭环 | **四层验证金字塔**：64 项 0-Token 确定性测试（全路径轨迹 + AST 架构边界 + 跨行业域泛化）+ 15 项量化评测 + `BC-01`~`BC-04` 闭环 |
 
 ---
 
@@ -99,7 +99,7 @@ Trace: trace_2233253b09 | Session: cli_69eb0aba | Steps: 5 | Total: 558.2 ms
 cd open-data-agent
 uv sync --dev
 
-# 1. 运行 70 项 L1/L2/L3 自动化测试（含 12 个黄金用例、8 条执行轨迹与 AST 架构门禁）
+# 1. 运行 64 项 L1/L2/L3 自动化测试（含 12 个黄金用例、全路径轨迹断言、跨行业泛化与 AST 架构边界）
 uv run pytest -q
 
 # 2. 运行 15 项 Agent & Skill 量化评测并生成 Badcase 归因报告
@@ -132,9 +132,9 @@ uv run --with uvicorn python scripts/oda_cli.py serve --provider gemini
 
 | 测试层级 | 覆盖范围 | 验证结果 |
 |---|---|---|
-| **L1 单元测试** | Fernet 加密脱敏、No-Delete SQL AST、黑名单、MySQL→ClickHouse DDL 映射、多档模型路由、Prompt 模板、`IntentType` 路由覆盖与反硬编码 AST 门禁 | ✅ **13/13 PASSED**（0 Token） |
+| **L1 单元测试** | Fernet 加密脱敏、No-Delete SQL AST、黑名单、MySQL→ClickHouse DDL 映射、多档模型路由、Prompt 模板、`IntentType` 行为路由、`tier_fast` `SpyChatModel` 闭环、跨行业（物流域）泛化与 AST 包边界 | ✅ **14/14 PASSED**（0 Token） |
 | **L2 SPI 契约** | `YamlFileHubRepository` 双表防覆盖、`drift_warning`、禁删、SoD、`HybridRrfRetriever`（向量+BM25 RRF）、`SkillRegistryPort`、`OdaMcpServer` | ✅ **12/12 PASSED**（0 Token） |
-| **L3 图与网关集成** | 全部 **12 个黄金验收用例（`GC-01`–`GC-12`）** + 8 条全路径轨迹断言（含 `META_QA` / `CHITCHAT` / 分阶段审批 / 短路拦截）+ MySQL→CK 接入 + Spark/Flink/Hive `sql_only` + 免 BI 内嵌图表 + FastAPI `/api/admin/traces` | ✅ **45/45 PASSED**（0 Token） |
+| **L3 图与网关集成** | 全部 **12 个黄金验收用例（`GC-01`–`GC-12`）**（含全路径轨迹与 7 日 `SUM(dau)` 数值真值）+ `META_QA` / `CHITCHAT` + MySQL→CK 接入 + Spark/Flink/Hive `sql_only` + 分阶段审批 + 免 BI 内嵌图表 + FastAPI `/api/admin/traces` | ✅ **38/38 PASSED**（0 Token） |
 | **量化评测集（Eval）** | `Context Recall@K` (100%, 0 泄漏)、SQL/路由准确率 (100%)、护栏拦截率 (100%)、Skill 路由准确率 (100%) + Badcase 归因（[eval-report.md](docs/engineering/eval-report.md)） | ✅ **15/15 PASSED**（0 Token） |
 | **L4 真实模型评测** | 真实 **`gemini-3.5-flash-lite`**：中英文口语查数、明细含指标过滤、开放式多轮追问、安全与 SoD 审批 | ✅ **8/8 PASSED** |
 

@@ -3,7 +3,7 @@
 [中文文档](README.md) | English
 
 <p>
-  <img src="https://img.shields.io/badge/L1--L3%20Tests-70%2F70%20PASSED-2ea44f?style=flat" alt="Tests" />
+  <img src="https://img.shields.io/badge/L1--L3%20Tests-64%2F64%20PASSED-2ea44f?style=flat" alt="Tests" />
   <img src="https://img.shields.io/badge/Quant%20Eval-15%2F15%20%28100%25%29-2ea44f?style=flat" alt="Quant Eval" />
   <img src="https://img.shields.io/badge/Live%20Gemini%20Eval-8%2F8%20PASSED-0969da?style=flat" alt="Live Gemini Eval" />
   <img src="https://img.shields.io/badge/Blacklist%20Leak-0%25-2ea44f?style=flat" alt="Security" />
@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat" alt="License" />
 </p>
 
-> **An open-source, production-governed Enterprise Data Agent Platform** — built to eliminate the 5 failure modes of naive Text-to-SQL demos: **metric drift, direct OLTP abuse, PII/secret leakage, ungoverned asset mutations, and black-box debugging**.
+> **An open-source, production-governed Enterprise Data Agent Platform** — built to eliminate the 5 failure modes of naive Text-to-SQL demos: **metric drift, heavy queries on restricted OLTP sources, PII/secret leakage, ungoverned asset mutations, and black-box debugging**.
 > Powered by a **deterministic LangGraph state machine** and **Control Plane (`oda-hub`) / Execution Plane (Skills → SPI Adapters) decoupling**, with a lightweight pure-Python core that runs locally in 3 minutes.
 
 ---
@@ -21,10 +21,10 @@
 | Challenge | Limitation of Pure-LLM Approaches | Open Data Agent Architecture |
 |---|---|---|
 | **Metric Consistency** | Free-form SQL generation causes metric drift across turns | **Dual-Track SQL**: deterministic compilation for standard metrics (0 hallucination) + `tier_sql` with dialect hints & L1 AST guardrails for ad-hoc/DDL/ETL |
-| **Security Boundaries** | Soft prompt instructions cannot prevent destructive or PII queries | **Code-Enforced Gates**: AST No-Delete, intake plaintext secret redaction, table & L3/L4 column blacklist stripping, OLTP protection |
+| **Security Boundaries** | Soft prompt instructions cannot prevent destructive or PII queries | **Code-Enforced Gates**: AST No-Delete, intake plaintext secret redaction, table & L3/L4 column blacklist stripping, restricted-source protection (`allow_direct_query=false`) |
 | **Asset Governance** | Direct writes or missing domain-owner separation of duties | **Staged Domain-Owner Loop (Fail-Fast + SoD)**: `metric_owner → data_eng_owner → bi_owner`; upstream rejection stops downstream waste |
 | **Observability** | Opaque execution; hard to inspect routing, latency, or failures | **Full-Path Node Tracing**: per-turn `[Trace <id>]` path & latency, in-chat `/trace` timeline, zero-intrusion **Langfuse** callback hook |
-| **Eval & Regression** | Ad-hoc manual checks without quantitative benchmarks | **4-Layer Test Pyramid**: 70 deterministic 0-token tests (8 node-trajectory checks + AST architecture gates) + 15 quantitative evals + `BC-01`–`BC-04` closure |
+| **Eval & Regression** | Ad-hoc manual checks without quantitative benchmarks | **4-Layer Test Pyramid**: 64 deterministic 0-token tests (full-path trajectories + AST package boundaries + cross-domain generalization) + 15 quantitative evals + `BC-01`–`BC-04` closure |
 
 ---
 
@@ -99,7 +99,7 @@ Trace: trace_2233253b09 | Session: cli_69eb0aba | Steps: 5 | Total: 558.2 ms
 cd open-data-agent
 uv sync --dev
 
-# 1. Run 70 deterministic L1/L2/L3 tests (12 Golden Cases, 8 trajectory assertions, AST gates)
+# 1. Run 64 deterministic L1/L2/L3 tests (12 Golden Cases, trajectory assertions, cross-domain generalization, AST gates)
 uv run pytest -q
 
 # 2. Run 15 quantitative Agent & Skill evals and generate the Badcase report
@@ -132,9 +132,9 @@ uv run --with uvicorn python scripts/oda_cli.py serve --provider gemini
 
 | Test Layer | Scope | Result |
 |---|---|---|
-| **L1 Unit** | Fernet encryption & masking, No-Delete SQL AST, Blacklist, MySQL→CK DDL, per-tier model routing, prompt templates, `IntentType` route coverage & anti-hardcoding AST gate | ✅ **13/13 PASSED** (0 tokens) |
+| **L1 Unit** | Fernet encryption & masking, No-Delete SQL AST, Blacklist, MySQL→CK DDL, per-tier model routing, prompt templates, behavioral `IntentType` routing, `tier_fast` `SpyChatModel`, cross-domain logistics generalization & AST package boundaries | ✅ **14/14 PASSED** (0 tokens) |
 | **L2 SPI Contract** | `YamlFileHubRepository` dual-table isolation & `drift_warning`, No-Delete, SoD, `HybridRrfRetriever` (Vector+BM25 RRF), `SkillRegistryPort`, `OdaMcpServer` | ✅ **12/12 PASSED** (0 tokens) |
-| **L3 Graph & API** | All **12 Golden Cases (`GC-01`–`GC-12`)** + 8 full-path trajectory checks (`META_QA` / `CHITCHAT` / staged loop / short-circuits) + MySQL→CK + Spark/Flink/Hive `sql_only` + inline ECharts + FastAPI `/api/admin/traces` | ✅ **45/45 PASSED** (0 tokens) |
+| **L3 Graph & API** | All **12 Golden Cases (`GC-01`–`GC-12`)** (with full-path trajectories & 7-day `SUM(dau)` numeric assertions) + `META_QA` / `CHITCHAT` + MySQL→CK + Spark/Flink/Hive `sql_only` + staged loop + inline ECharts + FastAPI `/api/admin/traces` | ✅ **38/38 PASSED** (0 tokens) |
 | **Quantitative Eval** | `Context Recall@K` (100%, 0 leaks), SQL/Route Accuracy (100%), Guardrail Recall (100%), Skill Routing (100%) + Badcase Log ([eval-report.md](docs/engineering/eval-report.md)) | ✅ **15/15 PASSED** (0 tokens) |
 | **L4 Live LLM Eval** | Live **`gemini-3.5-flash-lite`**: open-ended CN/EN queries, metric-filtered details, multi-turn follow-up, guardrails, SoD | ✅ **8/8 PASSED** |
 

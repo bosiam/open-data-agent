@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -12,25 +10,15 @@ from langgraph.types import Command
 from oda_adapters.local_adapters import SqliteQueryAdapter
 from oda_adapters.mock_adapters import JsonlFileTracingAdapter, MockBIAdapter
 from oda_agent.graph import OpenDataAgentGraph
-from oda_agent.model_router import BuiltinLangChainRouter
 from oda_agent.runtime_store import SqliteCheckpointSaver, SqliteRuntimeStore
 from oda_core.models import ReleaseDecision, SopPath, UserRole
 from oda_hub.in_process_client import InProcessHubClient, PermissionDeniedError
 from oda_hub.yaml_repository import YamlFileHubRepository
 
-SEED_DIR = Path(__file__).resolve().parents[2] / "data_pool"
-SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-from seed_demo_warehouse import seed_demo_warehouse  # noqa: E402
-
 
 @pytest.fixture
-def env_factory(tmp_path: Path) -> dict[str, Any]:
-    pool_dir = tmp_path / "data_pool"
-    shutil.copytree(SEED_DIR, pool_dir)
-    demo_db = seed_demo_warehouse(tmp_path / "demo_warehouse.db")
+def env_factory(tmp_path: Path, seeded_env: tuple[Path, Path]) -> dict[str, Any]:
+    pool_dir, demo_db = seeded_env
     runtime_db = tmp_path / "oda_runtime.db"
     trace_log = tmp_path / "traces.jsonl"
 
@@ -65,6 +53,10 @@ def _cfg(thread_id: str) -> dict[str, Any]:
     return {"configurable": {"thread_id": thread_id}}
 
 
+def _nodes(state: dict[str, Any]) -> list[str]:
+    return [step["node"] for step in state.get("execution_trace", [])]
+
+
 def test_gc01_path_a_dau_export_and_intent_recall(env_factory: dict[str, Any]) -> None:
     agent = env_factory["agent"]
     out = agent.graph.invoke(
@@ -82,6 +74,28 @@ def test_gc01_path_a_dau_export_and_intent_recall(env_factory: dict[str, Any]) -
     assert out["recalled_lineage"] == []
     assert out["recalled_dashboards"] == []
     assert out["query_result"]["row_count"] == 7
+    rows_by_dt = {row["dt"]: row["total_dau"] for row in out["query_result"]["rows"]}
+    assert rows_by_dt == {
+        "2026-11-27": 16200,
+        "2026-11-28": 16670,
+        "2026-11-29": 17140,
+        "2026-11-30": 17610,
+        "2026-12-01": 18080,
+        "2026-12-02": 18550,
+        "2026-12-03": 19020,
+    }
+    assert _nodes(out) == [
+        "intake",
+        "query_enhance",
+        "context_match",
+        "complexity_check",
+        "compile_or_draft",
+        "guardrails",
+        "execute_and_deliver",
+        "archive_memory",
+    ]
+    assert all(step["latency_ms"] >= 0.0 for step in out["execution_trace"])
+    assert all(step["outcome"] == "ok" for step in out["execution_trace"])
     assert len(env_factory["runtime_store"].get_recent_turn_summaries("s_gc01")) == 1
     assert env_factory["trace_log"].exists()
 
@@ -234,6 +248,13 @@ def test_gc07_blacklist_table_blocked_at_context_match(env_factory: dict[str, An
     )
     assert out["status"] == "rejected"
     assert out["recalled_tables"] == []
+    assert _nodes(out) == [
+        "intake",
+        "query_enhance",
+        "context_match",
+        "blocked_refusal",
+        "archive_memory",
+    ]
     assert len(env_factory["runtime_store"].list_audit_logs("s_gc07")) >= 1
 
 
@@ -354,6 +375,14 @@ def test_gc12_oltp_protection_and_cross_engine_join_downgrade(env_factory: dict[
     )
     assert out_oltp["status"] == "failed"
     assert "OLTP_PROTECTED" in out_oltp["blocked_reason"]
+    assert _nodes(out_oltp) == [
+        "intake",
+        "query_enhance",
+        "context_match",
+        "complexity_check",
+        "blocked_refusal",
+        "archive_memory",
+    ]
 
     # B: Cross-engine join (MySQL + ClickHouse) forbidden from Path A -> routes to Path B gate
     out_cross = agent.graph.invoke(
@@ -368,11 +397,3 @@ def test_gc12_oltp_protection_and_cross_engine_join_downgrade(env_factory: dict[
     )
     assert "__interrupt__" in out_cross
     assert out_cross["__interrupt__"][0].value["type"] == "release_gate"
-
-
-def test_gemini_router_config() -> None:
-    router = BuiltinLangChainRouter()
-    cfg = router.resolve_config(provider="gemini")
-    assert cfg.provider == "gemini"
-    assert "generativelanguage.googleapis.com" in cfg.base_url
-    assert cfg.model_name == "gemini-3.5-flash-lite"

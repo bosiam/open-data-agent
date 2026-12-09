@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -10,29 +9,22 @@ from unittest.mock import MagicMock
 import pytest
 from langgraph.types import Command
 from oda_adapters.local_adapters import SqliteQueryAdapter
-from oda_adapters.mock_adapters import MockBIAdapter
+from oda_adapters.mock_adapters import JsonlFileTracingAdapter, MockBIAdapter
 from oda_agent.graph import OpenDataAgentGraph
 from oda_agent.runtime_store import SqliteCheckpointSaver, SqliteRuntimeStore
 from oda_hub.in_process_client import InProcessHubClient
 from oda_hub.yaml_repository import YamlFileHubRepository
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS_DIR = REPO_ROOT / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-from seed_demo_warehouse import seed_demo_warehouse  # noqa: E402
+StagedEnv = tuple[
+    OpenDataAgentGraph, YamlFileHubRepository, MagicMock, JsonlFileTracingAdapter
+]
 
 
 @pytest.fixture
-def staged_env(tmp_path: Path) -> tuple[OpenDataAgentGraph, YamlFileHubRepository, MagicMock]:
-    import shutil
-
-    pool_dir = tmp_path / "data_pool"
-    shutil.copytree(REPO_ROOT / "data_pool", pool_dir)
-    warehouse_db = tmp_path / "demo_warehouse.db"
-    seed_demo_warehouse(warehouse_db)
+def staged_env(tmp_path: Path, seeded_env: tuple[Path, Path]) -> StagedEnv:
+    pool_dir, warehouse_db = seeded_env
     runtime_db = tmp_path / "oda_runtime.db"
+    tracer = JsonlFileTracingAdapter(tmp_path / "oda_traces.jsonl")
 
     repo = YamlFileHubRepository(pool_dir)
     hub_client = InProcessHubClient(repo)
@@ -47,15 +39,16 @@ def staged_env(tmp_path: Path) -> tuple[OpenDataAgentGraph, YamlFileHubRepositor
         bi_port=bi_port,
         runtime_store=runtime_store,
         checkpointer=checkpointer,
+        tracing_adapter=tracer,
     )
-    return graph, repo, bi_port
+    return graph, repo, bi_port, tracer
 
 
 def test_staged_path_c_fail_fast_on_metric_reject(
-    staged_env: tuple[OpenDataAgentGraph, YamlFileHubRepository, MagicMock],
+    staged_env: StagedEnv,
 ) -> None:
     """In staged mode, rejecting Stage 1 (metric) never drafts DDL or BI (Fail-Fast)."""
-    graph, repo, bi_port = staged_env
+    graph, repo, bi_port, _tracer = staged_env
     cfg: dict[str, Any] = {"configurable": {"thread_id": "t_staged_fail_fast"}}
 
     # Trigger Path C (unregistered metric + publish intent) in staged mode
@@ -94,10 +87,10 @@ def test_staged_path_c_fail_fast_on_metric_reject(
 
 
 def test_staged_path_c_full_loop_and_auto_execute(
-    staged_env: tuple[OpenDataAgentGraph, YamlFileHubRepository, MagicMock],
+    staged_env: StagedEnv,
 ) -> None:
     """Path C staged loop: Stage 1 approve -> Stage 2 reject & revise -> approve -> auto execute."""
-    graph, _repo, _bi_port = staged_env
+    graph, _repo, _bi_port, tracer = staged_env
     cfg: dict[str, Any] = {"configurable": {"thread_id": "t_staged_full"}}
 
     # 1. Start Path C -> pauses at Stage 1 (metric_owner)
@@ -105,6 +98,7 @@ def test_staged_path_c_full_loop_and_auto_execute(
         {
             "session_id": "s_staged_2",
             "thread_id": "t_staged_full",
+            "trace_id": "trace_staged_full",
             "user_id": "u_analyst",
             "user_role": "user",
             "raw_query": "帮我注册新指标退款率并建加工表查询结果",
@@ -138,13 +132,35 @@ def test_staged_path_c_full_loop_and_auto_execute(
     assert r4.get("committed_stages") == ["metric", "ddl_job"]
     assert r4.get("query_result", {}).get("ok") is True
     assert r4["query_result"]["row_count"] > 0
+    assert [step["node"] for step in r4.get("execution_trace", [])] == [
+        "intake",
+        "query_enhance",
+        "context_match",
+        "complexity_check",
+        "compile_or_draft",
+        "guardrails",
+        "release_gate",
+        "atomic_commit",
+        "compile_or_draft",
+        "guardrails",
+        "release_gate",
+        "compile_or_draft",
+        "guardrails",
+        "release_gate",
+        "atomic_commit",
+        "execute_and_deliver",
+        "archive_memory",
+    ]
+    # Verify JSONL trace captured the interrupt pause spans as well
+    log_entries = tracer.query_traces(trace_id="trace_staged_full")
+    assert any(e["payload"].get("outcome") == "interrupted" for e in log_entries)
 
 
 def test_inline_chart_without_external_bi(
-    staged_env: tuple[OpenDataAgentGraph, YamlFileHubRepository, MagicMock],
+    staged_env: StagedEnv,
 ) -> None:
     """User asking for a chart (not a BI dashboard) gets ECharts chart_spec with 0 BIPort calls."""
-    graph, _repo, bi_port = staged_env
+    graph, _repo, bi_port, _tracer = staged_env
     cfg: dict[str, Any] = {"configurable": {"thread_id": "t_inline_chart"}}
 
     res = graph.graph.invoke(
@@ -171,10 +187,10 @@ def test_inline_chart_without_external_bi(
 
 
 def test_staged_path_b_with_bi_stage_does_not_overwrite_published_bi(
-    staged_env: tuple[OpenDataAgentGraph, YamlFileHubRepository, MagicMock],
+    staged_env: StagedEnv,
 ) -> None:
     """Path B staged with BI starts at ddl_job, then bi, without overwriting published BI."""
-    graph, _repo, bi_port = staged_env
+    graph, _repo, bi_port, _tracer = staged_env
     cfg: dict[str, Any] = {"configurable": {"thread_id": "t_staged_path_b_bi"}}
 
     # Path B (public team BI dashboard by region) -> starts at Stage 2 (ddl_job)

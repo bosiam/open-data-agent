@@ -2,25 +2,14 @@
 
 from __future__ import annotations
 
-import shutil
-import sys
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 from oda_hub.app import build_runtime, create_app
 
-SEED_DIR = Path(__file__).resolve().parents[2] / "data_pool"
-SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
 
-from seed_demo_warehouse import seed_demo_warehouse  # noqa: E402
-
-
-def _make_client(tmp_path: Path) -> TestClient:
-    pool_dir = tmp_path / "data_pool"
-    shutil.copytree(SEED_DIR, pool_dir)
-    demo_db = seed_demo_warehouse(tmp_path / "demo_warehouse.db")
+def _make_client(tmp_path: Path, seeded_env: tuple[Path, Path]) -> TestClient:
+    pool_dir, demo_db = seeded_env
     runtime = build_runtime(
         data_pool_dir=pool_dir,
         warehouse_db_path=demo_db,
@@ -31,8 +20,8 @@ def _make_client(tmp_path: Path) -> TestClient:
     return TestClient(create_app(runtime))
 
 
-def test_health_and_path_a_chat(tmp_path: Path) -> None:
-    client = _make_client(tmp_path)
+def test_health_and_path_a_chat(tmp_path: Path, seeded_env: tuple[Path, Path]) -> None:
+    client = _make_client(tmp_path, seeded_env)
     health = client.get("/health")
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
@@ -46,10 +35,31 @@ def test_health_and_path_a_chat(tmp_path: Path) -> None:
     assert body["status"] == "completed"
     assert body["sop_path"] == "PATH_A"
     assert body["row_count"] == 7
+    assert body["trace_id"].startswith("trace_")
+    assert body["execution_path"] == [
+        "intake",
+        "query_enhance",
+        "context_match",
+        "complexity_check",
+        "compile_or_draft",
+        "guardrails",
+        "execute_and_deliver",
+        "archive_memory",
+    ]
+
+    tr_resp = client.get("/api/admin/traces", params={"trace_id": body["trace_id"]})
+    assert tr_resp.status_code == 200
+    tr_body = tr_resp.json()
+    assert tr_body["count"] == len(body["execution_path"])
+    assert [e["node"] for e in tr_body["entries"]] == body["execution_path"]
+    assert all(str(e["payload"].get("summary", "")).strip() for e in tr_body["entries"])
+    assert body["trace_id"] in tr_body["timeline"]
 
 
-def test_release_gate_sod_and_resume_via_api(tmp_path: Path) -> None:
-    client = _make_client(tmp_path)
+def test_release_gate_sod_and_resume_via_api(
+    tmp_path: Path, seeded_env: tuple[Path, Path]
+) -> None:
+    client = _make_client(tmp_path, seeded_env)
 
     # 1. Trigger Path B Release Bundle
     chat_resp = client.post(

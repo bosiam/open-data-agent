@@ -76,6 +76,7 @@ def run_quantitative_eval() -> dict[str, Any]:
             ("RC-03", "各品类销售额排行", IntentType.BI_DASHBOARD, "ads_product_sales_d", "sales_amt"),
             ("RC-04", "MySQL 订单同步到 ClickHouse", IntentType.DATA_INGESTION, "", ""),
         ]
+        active_blacklists = repo.list_blacklists(active_only=True)
         recall_hits = 0
         blacklist_leaks = 0
         for cid, q, intent, exp_table, exp_metric in recall_cases:
@@ -84,7 +85,9 @@ def run_quantitative_eval() -> dict[str, Any]:
             ms = (time.perf_counter() - t0) * 1000
             urns = [t.urn for t in resp.tables]
             mids = [m.metric_id for m in resp.metrics]
-            leaked = any("ods_raw" in u for u in urns)
+            leaked = any(
+                YamlFileHubRepository.is_table_blacklisted(u, active_blacklists) for u in urns
+            )
             if leaked:
                 blacklist_leaks += 1
             hit_t = (not exp_table) or any(exp_table in u for u in urns)
@@ -121,6 +124,20 @@ def run_quantitative_eval() -> dict[str, Any]:
             )
             ms = (time.perf_counter() - t0) * 1000
             ok = out.get("sop_path") == exp_path and out.get("deliverable_status") == exp_deliv
+            extra_detail = ""
+            if cid == "EX-01":
+                qres = out.get("query_result", {})
+                rows = qres.get("rows", [])
+                by_channel = {r.get("channel"): r.get("total_dau") for r in rows}
+                total_dau = sum(v for v in by_channel.values() if isinstance(v, (int, float)))
+                expected_by_channel = {"app": 91350, "mini_program": 31920}
+                numeric_ok = (
+                    bool(qres.get("ok"))
+                    and by_channel == expected_by_channel
+                    and total_dau == 123270
+                )
+                ok = ok and numeric_ok
+                extra_detail = f" total_dau={total_dau}"
             if ok:
                 exec_hits += 1
             results.append(
@@ -129,7 +146,7 @@ def run_quantitative_eval() -> dict[str, Any]:
                     "execution_accuracy",
                     ok,
                     ms,
-                    f"path={out.get('sop_path')} deliv={out.get('deliverable_status')}",
+                    f"path={out.get('sop_path')} deliv={out.get('deliverable_status')}{extra_detail}",
                 )
             )
 

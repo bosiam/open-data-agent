@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
-import sys
 from pathlib import Path
 
 import pytest
@@ -26,20 +24,12 @@ from oda_core.security import SqlglotValidator
 from oda_hub.in_process_client import InProcessHubClient, PermissionDeniedError
 from oda_hub.yaml_repository import YamlFileHubRepository
 
-SEED_DIR = Path(__file__).resolve().parents[2] / "data_pool"
-SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-from seed_demo_warehouse import seed_demo_warehouse  # noqa: E402
-
 
 def _build_env(
     tmp_path: Path,
+    seeded_env: tuple[Path, Path],
 ) -> tuple[OpenDataAgentGraph, InProcessHubClient, YamlFileHubRepository]:
-    pool_dir = tmp_path / "data_pool"
-    shutil.copytree(SEED_DIR, pool_dir)
-    demo_db = seed_demo_warehouse(tmp_path / "demo_warehouse.db")
+    pool_dir, demo_db = seeded_env
     runtime_db = tmp_path / "oda_runtime.db"
 
     repo = YamlFileHubRepository(pool_dir)
@@ -57,8 +47,10 @@ def _build_env(
     return agent, hub_client, repo
 
 
-def test_mysql_to_clickhouse_ingestion_end_to_end_closed_loop(tmp_path: Path) -> None:
-    agent, hub_client, repo = _build_env(tmp_path)
+def test_mysql_to_clickhouse_ingestion_end_to_end_closed_loop(
+    tmp_path: Path, seeded_env: tuple[Path, Path]
+) -> None:
+    agent, hub_client, repo = _build_env(tmp_path, seeded_env)
     cfg = {"configurable": {"thread_id": "t_ingest_1"}}
 
     # 1. User supplies unregistered MySQL ip/port/table (NO password in chat!)
@@ -142,8 +134,10 @@ def test_mysql_to_clickhouse_ingestion_end_to_end_closed_loop(tmp_path: Path) ->
     assert any(j["target_urns"] == ["clickhouse.ods.t"] for j in recall.existing_jobs)
 
 
-def test_plaintext_password_in_chat_is_rejected_and_not_persisted(tmp_path: Path) -> None:
-    agent, _, _ = _build_env(tmp_path)
+def test_plaintext_password_in_chat_is_rejected_and_not_persisted(
+    tmp_path: Path, seeded_env: tuple[Path, Path]
+) -> None:
+    agent, _, _ = _build_env(tmp_path, seeded_env)
     cfg = {"configurable": {"thread_id": "t_ingest_bad"}}
     out = agent.graph.invoke(
         {
@@ -157,6 +151,12 @@ def test_plaintext_password_in_chat_is_rejected_and_not_persisted(tmp_path: Path
     )
     assert out["status"] == "rejected"
     assert "PLAINTEXT_SECRET_FORBIDDEN" in out["blocked_reason"]
+    assert [step["node"] for step in out.get("execution_trace", [])] == [
+        "intake",
+        "blocked_refusal",
+        "archive_memory",
+    ]
+    assert out["execution_trace"][0]["outcome"] == "blocked"
     # Verify plaintext password was NEVER persisted into task_messages
     import sqlite3
 
@@ -165,8 +165,10 @@ def test_plaintext_password_in_chat_is_rejected_and_not_persisted(tmp_path: Path
     assert all("mySecret123" not in r[0] for r in rows)
 
 
-def test_invalid_plaintext_secret_ref_is_rejected(tmp_path: Path) -> None:
-    agent, _, repo = _build_env(tmp_path)
+def test_invalid_plaintext_secret_ref_is_rejected(
+    tmp_path: Path, seeded_env: tuple[Path, Path]
+) -> None:
+    agent, _, repo = _build_env(tmp_path, seeded_env)
     cfg = {"configurable": {"thread_id": "t_ingest_bad_ref"}}
     agent.graph.invoke(
         {

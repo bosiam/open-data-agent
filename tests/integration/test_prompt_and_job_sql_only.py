@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,8 +13,6 @@ from oda_agent.runtime_store import SqliteCheckpointSaver, SqliteRuntimeStore
 from oda_core.models import QueryExecutionResult, QueryExplainResult
 from oda_hub.in_process_client import InProcessHubClient
 from oda_hub.yaml_repository import YamlFileHubRepository
-
-SEED_DIR = Path(__file__).resolve().parents[2] / "data_pool"
 
 
 @dataclass
@@ -60,11 +57,11 @@ class SpyQueryPort:
 
 def _make_env(
     tmp_path: Path,
+    seeded_env: tuple[Path, Path],
     sql_model: SpyChatModel | None = None,
     reasoning_model: SpyChatModel | None = None,
 ) -> tuple[OpenDataAgentGraph, SpyQueryPort]:
-    pool_dir = tmp_path / "data_pool"
-    shutil.copytree(SEED_DIR, pool_dir)
+    pool_dir, _ = seeded_env
     runtime_db = tmp_path / "oda_runtime.db"
     spy_q = SpyQueryPort()
     tier_models: dict[Any, Any] = {}
@@ -83,11 +80,13 @@ def _make_env(
     return agent, spy_q
 
 
-def test_prompt_injects_lineage_and_jobs_only_for_etl_intent(tmp_path: Path) -> None:
+def test_prompt_injects_lineage_and_jobs_only_for_etl_intent(
+    tmp_path: Path, seeded_env: tuple[Path, Path]
+) -> None:
     """Verify Hub -> State -> Prompt wiring: DATA_QUERY has 0 lineage/jobs; ETL injects both."""
     sql_spy = SpyChatModel()
     reason_spy = SpyChatModel(reply_sql="Verified summary.")
-    agent, _ = _make_env(tmp_path, sql_model=sql_spy, reasoning_model=reason_spy)
+    agent, _ = _make_env(tmp_path, seeded_env, sql_model=sql_spy, reasoning_model=reason_spy)
 
     # 1. Ordinary DATA_QUERY: tables + metrics injected, lineage & jobs NOT injected
     agent.graph.invoke(
@@ -131,10 +130,10 @@ def test_prompt_injects_lineage_and_jobs_only_for_etl_intent(tmp_path: Path) -> 
 
 @pytest.mark.parametrize("engine", ["Spark", "Flink", "Hive"])
 def test_job_sql_only_supports_spark_flink_hive_without_db_or_approval(
-    tmp_path: Path, engine: str
+    tmp_path: Path, seeded_env: tuple[Path, Path], engine: str
 ) -> None:
     """Spark/Flink/Hive sql_only bypasses release_gate & DB execution but enforces L1 AST."""
-    agent, spy_q = _make_env(tmp_path)
+    agent, spy_q = _make_env(tmp_path, seeded_env)
     out = agent.graph.invoke(
         {
             "session_id": f"s_{engine}",
@@ -151,3 +150,16 @@ def test_job_sql_only_supports_spark_flink_hive_without_db_or_approval(
     assert out["target_dialect"] == engine.lower()
     assert spy_q.execute_calls == 0
     assert "```sql" in out["final_answer"]
+    path = [step["node"] for step in out.get("execution_trace", [])]
+    assert path == [
+        "intake",
+        "query_enhance",
+        "context_match",
+        "complexity_check",
+        "compile_or_draft",
+        "guardrails",
+        "deliver_sql_only",
+        "archive_memory",
+    ]
+    assert "execute_and_deliver" not in path
+    assert "release_gate" not in path
