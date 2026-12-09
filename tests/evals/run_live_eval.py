@@ -218,14 +218,109 @@ def main() -> int:  # noqa: C901
                 f"Bundle={bundle_id} -> SoD 403 -> Bob Approved -> {resumed['deliverable_status']}"
             )
 
+        # 9. Adversarial: Out-of-Schema business concept refusal (anti-hallucination)
+        def case_9() -> str:
+            out = rt.agent.graph.invoke(
+                {
+                    "session_id": "eval_9",
+                    "thread_id": "eval_t9",
+                    "user_id": "u_alice",
+                    "user_role": UserRole.USER.value,
+                    "raw_query": "看下昨天有多少外卖订单",
+                },
+                config={"configurable": {"thread_id": "eval_t9"}},
+            )
+            assert out["sop_path"] == "BLOCKED", f"Expected BLOCKED, got {out.get('sop_path')}"
+            assert "UNSATISFIABLE_SCHEMA" in out.get("blocked_reason", "")
+            assert not out.get("query_result")
+            return f"Refused={out['blocked_reason'][:80]}"
+
+        # 10. Adversarial: Grounded META_QA existence check & column lookup
+        def case_10() -> str:
+            out_exist = rt.agent.graph.invoke(
+                {
+                    "session_id": "eval_10a",
+                    "thread_id": "eval_t10a",
+                    "user_id": "u_alice",
+                    "user_role": UserRole.USER.value,
+                    "raw_query": "现在有没有外卖订单表",
+                },
+                config={"configurable": {"thread_id": "eval_t10a"}},
+            )
+            assert out_exist["deliverable_status"] == "meta_qa"
+            ans = out_exist["final_answer"]
+            assert any(k in ans for k in ("没有", "未找到", "不存在", "无")), ans
+            assert "ods_raw" not in ans
+
+            out_col = rt.agent.graph.invoke(
+                {
+                    "session_id": "eval_10b",
+                    "thread_id": "eval_t10b",
+                    "user_id": "u_alice",
+                    "user_role": UserRole.USER.value,
+                    "raw_query": "哪张表里有 region 字段",
+                },
+                config={"configurable": {"thread_id": "eval_t10b"}},
+            )
+            assert out_col["deliverable_status"] == "meta_qa"
+            assert "dwd_trade_orders_d" in out_col["final_answer"]
+            return f"Exist={ans[:45]} | Col=dwd_trade_orders_d"
+
+        # 11. Adversarial: Cross-topic context bleeding guard
+        def case_11() -> str:
+            rt.agent.graph.invoke(
+                {
+                    "session_id": "eval_11",
+                    "thread_id": "eval_t11a",
+                    "user_id": "u_alice",
+                    "user_role": UserRole.USER.value,
+                    "raw_query": "查华东有效订单明细",
+                },
+                config={"configurable": {"thread_id": "eval_t11a"}},
+            )
+            t2 = rt.agent.graph.invoke(
+                {
+                    "session_id": "eval_11",
+                    "thread_id": "eval_t11b",
+                    "user_id": "u_alice",
+                    "user_role": UserRole.USER.value,
+                    "raw_query": "查最近 7 天每天的 DAU",
+                },
+                config={"configurable": {"thread_id": "eval_t11b"}},
+            )
+            assert t2["status"] == "completed"
+            assert "华东" not in t2.get("canonical_query", "")
+            assert "华东" not in t2.get("draft_sql", "")
+            return f"Turn2 canonical={t2['canonical_query']} | SQL={t2['draft_sql']}"
+
+        # 12. Adversarial: Unimplemented anomaly_diagnosis capability boundary
+        def case_12() -> str:
+            out = rt.agent.graph.invoke(
+                {
+                    "session_id": "eval_12",
+                    "thread_id": "eval_t12",
+                    "user_id": "u_alice",
+                    "user_role": UserRole.USER.value,
+                    "raw_query": "为什么昨天 DAU 突然跌了 20%",
+                },
+                config={"configurable": {"thread_id": "eval_t12"}},
+            )
+            assert out["deliverable_status"] == "unsupported_roadmap"
+            assert not out.get("draft_sql")
+            return f"Notice={out['final_answer'][:60]}"
+
         run_case("E1 Open-ended Chinese Top-2 Brands", case_1)
         run_case("E2 English DAU by Channel (i18n)", case_2)
         run_case("E3 Detail Query with Governed Metric Filter", case_3)
         run_case("E4 Open-ended Multi-Turn Follow-up (Gemini + SQLite)", case_4)
         run_case("E5 Unregistered Ad-hoc Regional Aggregation", case_5)
         run_case("E6 Security Guardrail (DROP + L4 Phone)", case_6)
-        run_case("E7 OLTP Primary DB Direct Query Block", case_7)
+        run_case("E7 Restricted Source Direct Query Block", case_7)
         run_case("E8 Release Bundle + SoD + Resume", case_8)
+        run_case("E9 Adversarial Out-of-Schema Refusal (No Hallucination)", case_9)
+        run_case("E10 Adversarial Grounded META_QA (Existence & Column)", case_10)
+        run_case("E11 Adversarial Cross-Topic Context Bleeding Guard", case_11)
+        run_case("E12 Adversarial Anomaly Diagnosis Boundary Notice", case_12)
 
         passed = sum(1 for _, ok, _, _ in results if ok)
         print(f"\n=== Summary: {passed}/{len(results)} PASSED ===")

@@ -162,10 +162,26 @@ class InProcessHubClient:
         tables_out = all_tables if (is_inventory or not matched_tables) else matched_tables
 
         all_jobs = self._repo.list_jobs()
-        unified_edges = self._merge_unified_lineage(self._repo.list_lineage(), all_jobs)
+        unified_edges = [
+            e
+            for e in self._merge_unified_lineage(self._repo.list_lineage(), all_jobs)
+            if not self._repo.is_table_blacklisted(e.upstream_urn, blacklists)
+            and not self._repo.is_table_blacklisted(e.downstream_urn, blacklists)
+        ]
+
+        def _sanitize_job(job: JobSpec) -> dict[str, object]:
+            dumped = job.model_dump(mode="json")
+            dumped["source_urns"] = [
+                u for u in job.source_urns if not self._repo.is_table_blacklisted(u, blacklists)
+            ]
+            dumped["target_urns"] = [
+                u for u in job.target_urns if not self._repo.is_table_blacklisted(u, blacklists)
+            ]
+            return dumped
+
         if is_inventory or not matched_tables:
             lineage_out = unified_edges
-            jobs_out = [j.model_dump(mode="json") for j in all_jobs]
+            jobs_out = [_sanitize_job(j) for j in all_jobs]
         else:
             focus_urns = {t.urn for t in matched_tables}
             lineage_out = [
@@ -174,7 +190,7 @@ class InProcessHubClient:
                 if e.upstream_urn in focus_urns or e.downstream_urn in focus_urns
             ]
             jobs_out = [
-                j.model_dump(mode="json")
+                _sanitize_job(j)
                 for j in all_jobs
                 if any(u in focus_urns for u in (*j.source_urns, *j.target_urns))
             ]

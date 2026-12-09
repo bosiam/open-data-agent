@@ -94,6 +94,37 @@ def test_prompt_templates_exist_and_render_cleanly() -> None:
     assert "meta_qa" in rendered_intent
     assert "chitchat" in rendered_intent
 
+    # Verify all 6 paired Chinese prompt templates (*_zh.md) exist and render cleanly
+    zh_loader = PromptLoader(lang="zh")
+    assert "Turn 1: Q=DAU" in zh_loader.render(
+        "query_enhance", history="Turn 1: Q=DAU", raw_query="华北呢？"
+    )
+    assert "CANNOT_ANSWER:" in zh_loader.render(
+        "sql_generate",
+        dialect="clickhouse",
+        dialect_hints="Use MergeTree",
+        tables_desc="- t1",
+        metrics_desc="- m1",
+        lineage_desc="",
+        skill_context="",
+        canonical_query="total",
+        fix_section="",
+    )
+    assert "SELECT 1" in zh_loader.render(
+        "answer_synthesize",
+        raw_query="DAU?",
+        draft_sql="SELECT 1",
+        row_count=1,
+        preview_rows=[{"a": 1}],
+    )
+    assert "meta_qa" in zh_loader.render("intent_classify", raw_query="有哪些指标")
+    assert "dwd_trade_orders_d" in zh_loader.render(
+        "meta_qa", raw_query="有没有外卖表", catalog_context="- dwd_trade_orders_d"
+    )
+    assert "1" in zh_loader.render(
+        "chitchat", turn_count=1, history="1. Q: DAU", raw_query="我提了几个问题"
+    )
+
 
 def test_model_router_resolves_per_tier_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     """BuiltinLangChainRouter resolves tier_fast / tier_sql / tier_reasoning independently."""
@@ -148,7 +179,7 @@ def test_all_active_intent_types_classify_and_have_graph_nodes(tmp_path: Path) -
 
     compiled_nodes = set(agent.graph.get_graph().nodes)
     for expected_intent, (query, expected_nodes) in canonical_cases.items():
-        actual_intent, _, _ = agent._classify_intent(query)
+        actual_intent, _, _, _ = agent._classify_intent(query)
         assert actual_intent == expected_intent.value, (
             f"Expected {expected_intent.value} for {query!r}, got {actual_intent!r}"
         )
@@ -177,7 +208,7 @@ def test_tier_fast_intent_classify_routes_meta_qa_and_falls_back_on_malformed_ou
         config={"configurable": {"thread_id": "t_spy_meta"}},
     )
 
-    assert len(meta_spy.calls) == 1
+    assert len(meta_spy.calls) == 2
     sent_prompt = str(meta_spy.calls[0][0].content)
     assert ambiguous_query in sent_prompt
     assert "meta_qa" in sent_prompt
@@ -192,7 +223,7 @@ def test_tier_fast_intent_classify_routes_meta_qa_and_falls_back_on_malformed_ou
         tmp_path / "fallback",
         tier_models={"tier_fast": malformed_spy},
     )
-    fallback_intent, inline_chart, _ = agent_fallback._classify_intent(ambiguous_query)
+    fallback_intent, _, inline_chart, _ = agent_fallback._classify_intent(ambiguous_query)
     assert len(malformed_spy.calls) == 1
     assert fallback_intent == IntentType.DATA_QUERY.value
     assert inline_chart is False
@@ -387,3 +418,214 @@ def test_cross_domain_logistics_pool_works_without_agent_changes(tmp_path: Path)
     assert blocked_out["sop_path"] == SopPath.BLOCKED.value
     assert "BLACKLIST_TABLE_BLOCKED" in blocked_out["blocked_reason"]
     assert "vault_pii.*" in blocked_out["blocked_reason"]
+
+
+def test_sql_generate_cannot_answer_blocks_without_running_warehouse_sql(tmp_path: Path) -> None:
+    """When tier_sql returns CANNOT_ANSWER, agent refuses without falling back to full-table SQL."""
+    spy_sql = SpyChatModel("CANNOT_ANSWER: 当前数据表 dwd_trade_orders_d 不包含「外卖」业务字段。")
+    agent = _build_minimal_agent(
+        tmp_path / "cannot_answer",
+        tier_models={"tier_sql": spy_sql},
+    )
+    out = agent.graph.invoke(
+        {
+            "session_id": "s_unsat",
+            "thread_id": "t_unsat",
+            "user_id": "u_test",
+            "user_role": "user",
+            "raw_query": "看下昨天有多少外卖订单",
+        },
+        config={"configurable": {"thread_id": "t_unsat"}},
+    )
+    assert len(spy_sql.calls) == 1
+    assert out["sop_path"] == SopPath.BLOCKED.value
+    assert "UNSATISFIABLE_SCHEMA" in out["blocked_reason"]
+    assert "外卖" in out["final_answer"]
+    assert not out.get("query_result")
+    nodes = [s["node"] for s in out.get("execution_trace", [])]
+    assert "execute_and_deliver" not in nodes
+    assert "blocked_refusal" in nodes
+
+
+def test_anomaly_diagnosis_intent_returns_roadmap_notice_without_running_sql(
+    tmp_path: Path,
+) -> None:
+    """Unimplemented v0.3 anomaly_diagnosis returns an explicit notice instead of random SQL."""
+    spy_fast = SpyChatModel("anomaly_diagnosis")
+    agent = _build_minimal_agent(
+        tmp_path / "anomaly_notice",
+        tier_models={"tier_fast": spy_fast},
+    )
+    out = agent.graph.invoke(
+        {
+            "session_id": "s_anom",
+            "thread_id": "t_anom",
+            "user_id": "u_test",
+            "user_role": "user",
+            "raw_query": "为什么昨天 DAU 突然跌了 20%",
+        },
+        config={"configurable": {"thread_id": "t_anom"}},
+    )
+    assert out["intent"] == IntentType.ANOMALY_DIAGNOSIS.value
+    assert out["deliverable_status"] == "unsupported_roadmap"
+    assert "v0.3" in out["final_answer"]
+    assert not out.get("draft_sql")
+    assert not out.get("query_result")
+
+
+def test_meta_qa_uses_tier_fast_grounded_prompt_with_sanitized_catalog(tmp_path: Path) -> None:
+    """META_QA delegates open-ended questions to tier_fast grounded in sanitized catalog only."""
+    import shutil
+
+    class _SeqSpy:
+        def __init__(self, responses: list[str]) -> None:
+            self._responses = list(responses)
+            self.calls: list[list[Any]] = []
+
+        def invoke(self, messages: list[Any], **_: Any) -> Any:
+            self.calls.append(messages)
+            return type("Msg", (), {"content": self._responses.pop(0)})()
+
+    spy_fast = _SeqSpy(
+        [
+            "meta_qa",
+            "没有找到「外卖订单表」。当前订单相关表仅包含 trade.dwd_trade_orders_d。",
+        ]
+    )
+    pool_dir = tmp_path / "data_pool"
+    shutil.copytree(Path(__file__).resolve().parents[2] / "data_pool", pool_dir)
+    warehouse_db = tmp_path / "warehouse.db"
+    runtime_db = tmp_path / "runtime.db"
+    repo = YamlFileHubRepository(pool_dir)
+    agent = OpenDataAgentGraph(
+        hub_client=InProcessHubClient(repo),
+        query_port=SqliteQueryAdapter(warehouse_db),
+        bi_port=MockBIAdapter(),
+        runtime_store=SqliteRuntimeStore(runtime_db),
+        checkpointer=SqliteCheckpointSaver(runtime_db),
+        tier_models={"tier_fast": spy_fast},
+    )
+    out = agent.graph.invoke(
+        {
+            "session_id": "s_mqa_llm",
+            "thread_id": "t_mqa_llm",
+            "user_id": "u_test",
+            "user_role": "user",
+            "raw_query": "现在有没有外卖订单表",
+        },
+        config={"configurable": {"thread_id": "t_mqa_llm"}},
+    )
+    assert len(spy_fast.calls) == 2
+    meta_prompt = str(spy_fast.calls[1][-1].content)
+    assert "dwd_trade_orders_d" in meta_prompt
+    assert "ods_raw" not in meta_prompt
+    assert out["deliverable_status"] == "meta_qa"
+    assert "没有找到「外卖订单表」" in out["final_answer"]
+    assert not out.get("draft_sql")
+
+
+def test_chitchat_passes_session_history_to_tier_fast(tmp_path: Path) -> None:
+    """deliver_chitchat injects prior session turns into chitchat.md for session recall."""
+
+    class _SeqSpy:
+        def __init__(self, responses: list[str]) -> None:
+            self._responses = list(responses)
+            self.calls: list[list[Any]] = []
+
+        def invoke(self, messages: list[Any], **_: Any) -> Any:
+            self.calls.append(messages)
+            return type("Msg", (), {"content": self._responses.pop(0)})()
+
+    spy_fast = _SeqSpy(["chitchat", "你在本会话中已经提了 1 个问题：看一下现在有哪些指标。"])
+    agent = _build_minimal_agent(
+        tmp_path / "chitchat_hist",
+        tier_models={"tier_fast": spy_fast},
+    )
+    agent.runtime_store.save_turn_summary(
+        "s_chat_hist",
+        "t_prev",
+        "看一下现在有哪些指标",
+        "看一下现在有哪些指标",
+        "已列出 3 个指标",
+    )
+    out = agent.graph.invoke(
+        {
+            "session_id": "s_chat_hist",
+            "thread_id": "t_cur",
+            "user_id": "u_test",
+            "user_role": "user",
+            "raw_query": "我提了几个问题",
+        },
+        config={"configurable": {"thread_id": "t_cur"}},
+    )
+    assert len(spy_fast.calls) == 2
+    chat_prompt = str(spy_fast.calls[1][-1].content)
+    assert "1 completed prior turns" in chat_prompt
+    assert "看一下现在有哪些指标" in chat_prompt
+    assert out["deliverable_status"] == "chitchat"
+    assert "1 个问题" in out["final_answer"]
+
+
+def test_llm_json_sql_only_dialect_guard_and_default_datasource(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LLM JSON sql_only, mismatched dialect auto-sql_only guard, and default catalog config."""
+    import shutil
+
+    from oda_core.models import DataSource, SourceRole
+
+    # 1. Configurable default datasource via env & is_default
+    sources = [
+        DataSource(
+            source_id="dw_sqlite",
+            name="Local SQLite",
+            source_role=SourceRole.OLAP_WAREHOUSE,
+            engine_dialect="sqlite",
+            is_default=True,
+        ),
+        DataSource(
+            source_id="dw_clickhouse_prod",
+            name="Prod CK",
+            source_role=SourceRole.OLAP_WAREHOUSE,
+            engine_dialect="clickhouse",
+        ),
+    ]
+    monkeypatch.delenv("ODA_DEFAULT_DATASOURCE", raising=False)
+    assert OpenDataAgentGraph._resolve_default_dialect(sources) == "sqlite"
+    monkeypatch.setenv("ODA_DEFAULT_DATASOURCE", "dw_clickhouse_prod")
+    assert OpenDataAgentGraph._resolve_default_dialect(sources) == "clickhouse"
+
+    # 2. Mismatched external dialect (Spark on SQLite table) auto-routes to deliver_sql_only
+    # even when sql_only=False, preventing SQLite execution errors like DATE_ADD
+    pool_dir = tmp_path / "data_pool"
+    shutil.copytree(Path(__file__).resolve().parents[2] / "data_pool", pool_dir)
+    repo = YamlFileHubRepository(pool_dir)
+    spy_fast = SpyChatModel(
+        '{"intent": "data_query", "sql_only": false, "inline_chart": false, "chart_type": "bar"}'
+    )
+    spy_sql = SpyChatModel(
+        "SELECT category, SUM(sales_amt) AS total_sales FROM ads_product_sales_d "
+        "WHERE dt >= DATE_ADD(CURRENT_DATE, -7) GROUP BY category"
+    )
+    agent = OpenDataAgentGraph(
+        hub_client=InProcessHubClient(repo),
+        query_port=SqliteQueryAdapter(tmp_path / "warehouse.db"),
+        bi_port=MockBIAdapter(),
+        runtime_store=SqliteRuntimeStore(tmp_path / "runtime.db"),
+        checkpointer=SqliteCheckpointSaver(tmp_path / "runtime.db"),
+        tier_models={"tier_fast": spy_fast, "tier_sql": spy_sql},
+    )
+    out = agent.graph.invoke(
+        {
+            "session_id": "s_spark_guard",
+            "thread_id": "t_spark_guard",
+            "user_id": "u_test",
+            "user_role": "user",
+            "raw_query": "帮我写一段 Spark SQL 统计近7天销售额",
+        },
+        config={"configurable": {"thread_id": "t_spark_guard"}},
+    )
+    assert out["deliverable_status"] == "sql_only"
+    assert out["target_dialect"] == "spark"
+    assert not out.get("query_result")
+    assert "deliver_sql_only" in [s["node"] for s in out.get("execution_trace", [])]

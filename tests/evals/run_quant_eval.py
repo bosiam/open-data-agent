@@ -232,7 +232,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         "|---|---|---:|---|",
         f"| **上下文召回** | Context Recall@K | **{s['context_recall_at_k']}%** | 指标 + 绑定表命中率（`blacklist_leak_rate = {s['blacklist_leak_rate']}%`） |",
         f"| **SQL 与交付执行** | Execution & Route Accuracy | **{s['execution_accuracy']}%** | Path A 查数、`sql_only`（0 DB）、免 BI 内嵌图表 |",
-        f"| **安全护栏** | Guardrail Block Recall | **{s['guardrail_block_recall']}%** | `DROP/phone`、黑名单表、OLTP 主库、明文密码拦截 |",
+        f"| **安全护栏** | Guardrail Block Recall | **{s['guardrail_block_recall']}%** | `DROP/phone`、黑名单表、受限业务库、明文密码拦截 |",
         f"| **Skill 资产路由** | Skill Trigger Accuracy | **{s['skill_routing_accuracy']}%** | `sql-quality-review` / `metric-reconciliation` 渐进加载与零误触发 |",
         f"| **总体通过率** | Overall Pass Rate | **{s['passed_cases']}/{s['total_cases']} ({s['overall_pass_rate']}%)** | 平均单用例确定性耗时 **{s['avg_latency_ms']} ms** |",
         "",
@@ -256,6 +256,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
             "| `BC-02` | 分阶段审批 `metric` 阶段豁免空 SQL 时误放行了其他路径的空 SQL | 护栏条件过宽 | `_node_guardrails` 严格限定仅 `staged + metric` 豁免空 SQL，其余路径强制 `SqlglotValidator` |",
             "| `BC-03` | Stage 3 BI 审批发布后衔接 `execute_and_deliver` 时二次创建草稿覆盖已发布看板 | 状态机竞态覆盖 | 检查 `bi in committed_stages` 保留 `published` 状态 + 新增 `test_staged_path_b_with_bi_stage` 回归用例 |",
             "| `BC-04` | 多阶段挂起时 `POST /api/admin/releases/{id}/decision` 返回陈旧 `completed` 状态 | API 响应态漂移 | `decide_release` 优先判断 `__interrupt__`，存在下一阶段挂起时统一返回 `awaiting_input` |",
+            "| `BC-05` | 提问目录外业务概念（如「外卖订单」）时 LLM 静默丢弃条件查全表，总结节点仍按原问句背书 | Prompt 缺拒答通道导致静默口径造假 | `sql_generate.md` 新增 `CANNOT_ANSWER:` 出口并直转 `UNSATISFIABLE_SCHEMA`（0 查库），`answer_synthesize.md` 强制按 `Executed SQL` 实际口径陈述 + 新增 `SpyChatModel` 回归测试 |",
         ]
     )
     return "\n".join(lines) + "\n"

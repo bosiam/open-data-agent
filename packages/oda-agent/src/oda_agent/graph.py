@@ -8,7 +8,9 @@ Strict architectural invariants:
 
 from __future__ import annotations
 
+import json
 import operator
+import os
 import re
 import time
 import uuid
@@ -178,9 +180,14 @@ class OpenDataAgentGraph:
         self.tier_models: dict[ModelTier, Any] = dict(tier_models or {})
         self.validator = SqlglotValidator()
         self.prompts = prompt_loader or PromptLoader()
-        self.reference_date = reference_date or date.today()
+        self._fixed_reference_date = reference_date
         self.max_revisions = max_revisions
         self.graph = self._build_graph()
+
+    @property
+    def reference_date(self) -> date:
+        """Dynamic current date unless pinned by caller/tests."""
+        return self._fixed_reference_date or date.today()
 
     def _get_model(self, tier: ModelTier) -> Any | None:
         return self.tier_models.get(tier) or self.chat_model
@@ -252,6 +259,14 @@ class OpenDataAgentGraph:
             text = re.sub(
                 r"^```(?:sql)?\s*|\s*```$", "", str(resp.content).strip(), flags=re.IGNORECASE
             ).strip()
+            if text.upper().startswith("CANNOT_ANSWER:"):
+                reason = text.split(":", 1)[1].strip()
+                self._trace(
+                    state,
+                    "llm_sql_unsatisfiable",
+                    {"outcome": "blocked", "summary": f"unsatisfiable: {reason[:100]}"},
+                )
+                return f"CANNOT_ANSWER: {reason}"
             if text.upper().startswith(("SELECT", "WITH")):
                 self._trace(
                     state,
@@ -588,8 +603,8 @@ class OpenDataAgentGraph:
                 ),
             }
 
-        intent, inline_chart, chart_type = self._classify_intent(query)
-        sql_only = bool(state.get("sql_only", False) or _SQL_ONLY_RE.search(query))
+        intent, llm_sql_only, inline_chart, chart_type = self._classify_intent(query)
+        sql_only = bool(state.get("sql_only", False) or llm_sql_only)
         approval_mode = state.get("approval_mode", "bundled")
         matched_skills = (
             [s["skill_id"] for s in self.skill_registry.match_skills(query)]
@@ -609,67 +624,134 @@ class OpenDataAgentGraph:
             "revision_count": state.get("revision_count", 0),
         }
 
-    def _classify_intent_with_llm(self, query: str) -> str | None:
+    def _classify_intent_with_llm(
+        self, query: str
+    ) -> tuple[str, bool, bool, str] | None:
         model = self._get_model("tier_fast")
         if model is None:
             return None
         prompt = self.prompts.render("intent_classify", raw_query=query)
+        valid = {it.value for it in IntentType}
         try:
             resp = model.invoke([HumanMessage(content=prompt)])
-            label = str(resp.content).strip().lower().split()[0].strip("`.,:;!\"'")
-            valid = {it.value for it in IntentType}
+            raw = re.sub(
+                r"^```(?:json)?\s*|\s*```$", "", str(resp.content).strip(), flags=re.IGNORECASE
+            ).strip()
+            if raw.startswith("{"):
+                parsed = json.loads(raw)
+                label = str(parsed.get("intent", "")).strip().lower()
+                if label in valid:
+                    sql_only = bool(parsed.get("sql_only", False))
+                    inline_chart = bool(parsed.get("inline_chart", False))
+                    ctype = str(parsed.get("chart_type", "bar")).strip().lower()
+                    if ctype not in ("bar", "line", "pie"):
+                        ctype = "bar"
+                    return label, sql_only, inline_chart, ctype
+                return None
+            label = raw.lower().split()[0].strip("`.,:;!\"'")
             if label in valid:
-                return label
+                return label, False, False, "bar"
         except Exception:
             return None
         return None
 
-    def _classify_intent(self, query: str) -> tuple[str, bool, str]:
+    @staticmethod
+    def _offline_classify_intent(query: str) -> tuple[str, bool, bool, str]:
+        """Deterministic fallback used ONLY when tier_fast LLM is unavailable (0-token tests)."""
+        sql_only = bool(_SQL_ONLY_RE.search(query))
         if _CHITCHAT_RE.search(query.strip()):
-            return IntentType.CHITCHAT.value, False, "bar"
+            return IntentType.CHITCHAT.value, False, False, "bar"
         if _META_QA_RE.search(query) and not _META_QA_EXCLUDE_RE.search(query):
-            return IntentType.META_QA.value, False, "bar"
+            return IntentType.META_QA.value, False, False, "bar"
         if _BI_DASHBOARD_RE.search(query):
-            return IntentType.BI_DASHBOARD.value, False, "bar"
+            return IntentType.BI_DASHBOARD.value, sql_only, False, "bar"
         if _INLINE_CHART_RE.search(query):
             ctype = "line" if ("折线" in query or "趋势" in query) else (
                 "pie" if ("饼图" in query or "占比" in query) else "bar"
             )
-            return IntentType.DATA_QUERY.value, True, ctype
+            return IntentType.DATA_QUERY.value, sql_only, True, ctype
         if any(kw in query for kw in ("同步到", "接入到", "接入", "mysql", "ClickHouse")) and (
             "同步" in query or "接入" in query
         ):
-            return IntentType.DATA_INGESTION.value, False, "bar"
+            return IntentType.DATA_INGESTION.value, sql_only, False, "bar"
         if any(
             kw in query.lower() for kw in ("定时任务", "上游依赖", "etl", "离线任务", "实时任务")
         ) or (_EXPLICIT_DIALECT_RE.search(query) and ("任务" in query or "作业" in query)):
-            return IntentType.ETL_OR_STREAM.value, False, "bar"
-        llm_intent = self._classify_intent_with_llm(query)
-        if llm_intent and llm_intent != IntentType.ANOMALY_DIAGNOSIS.value:
-            return llm_intent, False, "bar"
-        return IntentType.DATA_QUERY.value, False, "bar"
+            return IntentType.ETL_OR_STREAM.value, sql_only, False, "bar"
+        return IntentType.DATA_QUERY.value, sql_only, False, "bar"
+
+    def _classify_intent(self, query: str) -> tuple[str, bool, bool, str]:
+        llm_res = self._classify_intent_with_llm(query)
+        if llm_res is not None:
+            return llm_res
+        return self._offline_classify_intent(query)
 
     def _route_after_intake(self, state: AgentState) -> str:
         if state.get("blocked_reason"):
             return "blocked"
-        if state.get("intent") == IntentType.CHITCHAT.value:
+        if state.get("intent") in (
+            IntentType.CHITCHAT.value,
+            IntentType.ANOMALY_DIAGNOSIS.value,
+        ):
             return "chitchat"
         return "continue"
 
+    def _synthesize_chitchat_with_llm(self, state: AgentState) -> str | None:
+        model = self._get_model("tier_fast")
+        if model is None:
+            return None
+        summaries = self.runtime_store.get_recent_turn_summaries(state["session_id"], limit=20)
+        history = (
+            "\n".join(
+                f"{idx}. Q: {s['user_query']} | Summary: {s.get('metric_and_plan_summary', '')} "
+                f"| Result: {s.get('key_numeric_result', '')}"
+                for idx, s in enumerate(summaries, start=1)
+            )
+            if summaries
+            else "(no prior turns)"
+        )
+        prompt = self.prompts.render(
+            "chitchat",
+            turn_count=len(summaries),
+            history=history,
+            raw_query=state["raw_query"],
+        )
+        try:
+            resp = model.invoke(
+                [SystemMessage(content=SYSTEM_LANGUAGE_RULE), HumanMessage(content=prompt)]
+            )
+            text = str(resp.content).strip()
+            return text or None
+        except Exception:
+            return None
+
     def _node_deliver_chitchat(self, state: AgentState) -> dict[str, Any]:
-        """Handle greetings and capability questions directly without warehouse or catalog calls."""
-        answer = (
+        """Handle greetings, session recall, concept Q&A, and unimplemented diagnosis notices."""
+        if state.get("intent") == IntentType.ANOMALY_DIAGNOSIS.value:
+            answer = (
+                "异动自动归因诊断子图（多维下钻 + 上游任务故障交叉排查）计划在 **v0.3** 启用，"
+                "当前版本暂不支持自动归因。\n"
+                "你可以先按日期/渠道/大区拆解趋势数据（如：「按日期和渠道查最近 7 天 DAU」）。"
+            )
+            return {
+                "sop_path": SopPath.DIAGNOSIS.value,
+                "deliverable_status": "unsupported_roadmap",
+                "status": "completed",
+                "final_answer": answer,
+            }
+        fallback = (
             "你好，我是 **Open Data Agent**（企业级数据智能体）。我可以帮你：\n"
             "- **元数据盘点**：例如「看一下现在有哪些指标」「有哪些表和数据源」「在跑任务有哪些」\n"
             "- **取数与内联图表**：例如「查一下昨天 DAU」「按渠道画一个柱状图」\n"
             "- **只生成多方言 SQL**：例如「帮我写一段 Spark SQL 统计近7天销售额，不用执行」\n"
             "- **数据开发与审批交付**：新建指标/加工表/数据接入（MySQL → ClickHouse）/BI 看板"
         )
+        llm_answer = self._synthesize_chitchat_with_llm(state)
         return {
             "sop_path": "CHITCHAT",
             "deliverable_status": "chitchat",
             "status": "completed",
-            "final_answer": answer,
+            "final_answer": llm_answer or fallback,
         }
 
     def _node_query_enhance(self, state: AgentState) -> dict[str, Any]:
@@ -779,6 +861,24 @@ class OpenDataAgentGraph:
             return "meta_qa"
         return "check"
 
+    def _synthesize_meta_qa_with_llm(self, raw_query: str, catalog_context: str) -> str | None:
+        model = self._get_model("tier_fast")
+        if model is None:
+            return None
+        prompt = self.prompts.render(
+            "meta_qa",
+            raw_query=raw_query,
+            catalog_context=catalog_context,
+        )
+        try:
+            resp = model.invoke(
+                [SystemMessage(content=SYSTEM_LANGUAGE_RULE), HumanMessage(content=prompt)]
+            )
+            text = str(resp.content).strip()
+            return text or None
+        except Exception:
+            return None
+
     def _node_deliver_meta_qa(self, state: AgentState) -> dict[str, Any]:
         """Answer metadata discovery / definition / lineage questions without warehouse SQL."""
         q = state.get("canonical_query", state.get("raw_query", ""))
@@ -845,13 +945,66 @@ class OpenDataAgentGraph:
                     )
             sections.append("\n".join(lines))
 
-        answer = "\n\n".join(sections) if sections else "当前数据目录中暂无匹配的公开元数据资产。"
+        fallback = "\n\n".join(sections) if sections else "当前数据目录中暂无匹配的公开元数据资产。"
+        full_catalog = self._format_full_meta_catalog(metrics, tables, sources, jobs, lineage)
+        llm_answer = self._synthesize_meta_qa_with_llm(q, full_catalog)
         return {
             "sop_path": "META_QA",
             "deliverable_status": "meta_qa",
             "status": "completed",
-            "final_answer": answer,
+            "final_answer": llm_answer or fallback,
         }
+
+    @staticmethod
+    def _format_full_meta_catalog(
+        metrics: list[dict[str, Any]],
+        tables: list[dict[str, Any]],
+        sources: list[dict[str, Any]],
+        jobs: list[dict[str, Any]],
+        lineage: list[dict[str, Any]],
+    ) -> str:
+        parts: list[str] = []
+        if metrics:
+            parts.append(
+                "Metrics:\n"
+                + "\n".join(
+                    f"- {m.get('metric_id')} ({m.get('name')}, aliases={m.get('aliases', [])}): "
+                    f"expr={m.get('expression_sql') or m.get('definition', '')}, "
+                    f"tables={m.get('bound_tables', [])}"
+                    for m in metrics
+                )
+            )
+        if tables:
+            parts.append(
+                "Tables:\n"
+                + "\n".join(
+                    f"- {t.get('urn')} ({t.get('engine_dialect')}): "
+                    f"{t.get('business_desc', '')} | "
+                    f"cols={[c.get('name', '') for c in t.get('columns', [])]} | "
+                    f"enums={t.get('enum_dicts', {})}"
+                    for t in tables
+                )
+            )
+        if sources:
+            parts.append(
+                "DataSources:\n"
+                + "\n".join(
+                    f"- {ds.get('source_id')} ({ds.get('engine_dialect')}, "
+                    f"role={ds.get('source_role')}, "
+                    f"allow_direct_query={ds.get('allow_direct_query', True)})"
+                    for ds in sources
+                )
+            )
+        if jobs or lineage:
+            parts.append(
+                "Jobs & Lineage:\n"
+                + "\n".join(
+                    f"- job={j.get('job_id')} ({j.get('job_type')}, {j.get('status')}): "
+                    f"{j.get('source_urns')} -> {j.get('target_urns')}"
+                    for j in jobs
+                )
+            )
+        return "\n\n".join(parts) or "(empty catalog)"
 
     def _node_complexity_check(self, state: AgentState) -> dict[str, Any]:
         q = state["canonical_query"]
@@ -952,12 +1105,32 @@ class OpenDataAgentGraph:
         dialect = (
             explicit_m.group(1).lower()
             if explicit_m
-            else (tables[0]["engine_dialect"] if tables else "sqlite")
+            else (
+                tables[0]["engine_dialect"]
+                if tables
+                else self._resolve_default_dialect(sources)
+            )
         )
         out = self._attach_staged_queue(
             {"sop_path": sop_path, "target_dialect": dialect}, state, sop_path, q
         )
         return out
+
+    @staticmethod
+    def _resolve_default_dialect(sources: list[DataSource]) -> str:
+        """Resolve configurable default catalog dialect (env override -> is_default -> OLAP)."""
+        env_src = os.getenv("ODA_DEFAULT_DATASOURCE", "").strip()
+        if env_src:
+            for ds in sources:
+                if ds.source_id == env_src:
+                    return ds.engine_dialect.lower()
+        for ds in sources:
+            if ds.is_default:
+                return ds.engine_dialect.lower()
+        for ds in sources:
+            if ds.source_role == SourceRole.OLAP_WAREHOUSE:
+                return ds.engine_dialect.lower()
+        return "sqlite"
 
     @staticmethod
     def _duplicate_job_response(dup_job: dict[str, Any]) -> dict[str, Any]:
@@ -1143,11 +1316,17 @@ class OpenDataAgentGraph:
             return {"draft_sql": f"SELECT phone FROM {bare}; DROP TABLE {bare}"}  # noqa: S608
 
         if sop_path == SopPath.PATH_A.value:
-            sql = self._generate_sql_with_llm(state) or compile_metric_sql(q, metrics, tables)
+            llm_sql = self._generate_sql_with_llm(state)
+            if llm_sql and llm_sql.startswith("CANNOT_ANSWER:"):
+                return self._unsatisfiable_schema_response(llm_sql)
+            sql = llm_sql or compile_metric_sql(q, metrics, tables)
             return {"draft_sql": sql}
 
         if sop_path == SopPath.PATH_A_ADHOC.value:
-            sql = self._generate_sql_with_llm(state) or compile_metric_sql(q, metrics, tables)
+            llm_sql = self._generate_sql_with_llm(state)
+            if llm_sql and llm_sql.startswith("CANNOT_ANSWER:"):
+                return self._unsatisfiable_schema_response(llm_sql)
+            sql = llm_sql or compile_metric_sql(q, metrics, tables)
             return {
                 "draft_sql": sql,
                 "soft_guidance": "提示：该指标尚未注册为标准指标，确认无误后可一键沉淀至指标池。",
@@ -1156,6 +1335,8 @@ class OpenDataAgentGraph:
         if sop_path == SopPath.PATH_B.value and state.get("sql_only"):
             ddl, sql = draft_ddl_and_query_from_tables(tables, feedback)
             llm_sql = self._generate_sql_with_llm(state)
+            if llm_sql and llm_sql.startswith("CANNOT_ANSWER:"):
+                return self._unsatisfiable_schema_response(llm_sql)
             return {"draft_ddl": ddl, "draft_sql": llm_sql or sql}
 
         if state.get("approval_mode") == "staged" and state.get("current_stage"):
@@ -1176,6 +1357,20 @@ class OpenDataAgentGraph:
             "draft_ddl": ddl,
             "draft_sql": sql,
             "bi_draft": bi_draft,
+        }
+
+    @staticmethod
+    def _unsatisfiable_schema_response(raw_cannot_answer: str) -> dict[str, Any]:
+        reason = (
+            raw_cannot_answer.split(":", 1)[1].strip() or "当前数据目录缺少所需业务字段或枚举。"
+        )
+        return {
+            "sop_path": SopPath.BLOCKED.value,
+            "status": "completed",
+            "blocked_reason": (
+                f"UNSATISFIABLE_SCHEMA: {reason} "
+                "（为避免静默丢弃条件导致口径造假，已中止查数；请确认现有表字段或申请新建指标/数据接入。）"
+            ),
         }
 
     def _draft_staged_step(
@@ -1264,6 +1459,10 @@ class OpenDataAgentGraph:
             return "sql_only"
         if state["sop_path"] in (SopPath.PATH_B.value, SopPath.PATH_C.value):
             return "release_gate"
+        supported = getattr(self.query_port, "supported_dialects", None)
+        target_dialect = state.get("target_dialect", "").lower()
+        if supported and target_dialect and target_dialect not in supported:
+            return "sql_only"
         return "execute"
 
     # --- Stage 3: 4-Way Delivery, Staged Domain-Owner Approval & Commit ---

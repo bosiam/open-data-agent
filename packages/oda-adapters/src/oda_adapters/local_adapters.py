@@ -19,6 +19,8 @@ from oda_core.security import SqlglotValidator
 class SqliteQueryAdapter:
     """Read-only SQLite QueryPort adapter for local demo warehouse and tests."""
 
+    supported_dialects: frozenset[str] = frozenset({"sqlite"})
+
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(db_path)
         self._validator = SqlglotValidator()

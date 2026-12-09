@@ -5,6 +5,7 @@
   connection_config:
     db_path: ./demo_warehouse.db
   allow_direct_query: true
+  is_default: true
   status: active
 
 - source_id: dw_clickhouse_prod

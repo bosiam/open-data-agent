@@ -32,6 +32,9 @@ uv run python tests/evals/run_live_eval.py   # L4 Live LLM eval (run on agent/pr
 8. **Local Review Before Push**: Keep all code and doc edits local after running gates; never `git push` until the human explicitly approves.
 9. **Real Entrypoint Smoke + Replacement Cleanup + Immediate README Sync**: Whenever changing CLI/HTTP entrypoints, run a real entrypoint smoke test (do not rely solely on `tmp_path`); when replacing a legacy mechanism, grep and remove all superseded call sites; sync user-facing commands/flags/endpoints into both `README.md` and `README_en.md` in the same change.
 10. **Verify Model Fields First & Human-First Docs**: Read `models.py`/class definitions before referencing fields across modules; keep human-facing `README`/`docs` objective and free of AI hype, and render remote badges inside a single `<p><img></p>` row.
+11. **LLM Escape Hatches & Scope Fidelity**: Every LLM prompt must include an explicit refusal/unchanged escape hatch (e.g. `CANNOT_ANSWER:`, no context bleeding on new topics) so models never silently drop filters to satisfy output format; downstream summarizers must report only the exact executed SQL scope.
+12. **Code for Security, Grounded LLM for Open NL, Adversarial Eval Matrix**: Never pile one-off `if` patches for open-ended natural-language phrasings—enforce security/sanitization in deterministic code, delegate open NL synthesis to grounded prompts (`meta_qa.md`), and capture failure classes systematically in the L4 adversarial eval suite.
+13. **Proactively Execute End-to-End Verification**: Whenever the agent can run real CLI/LLM verification itself (including with configured proxy), run it proactively and present the actual output—never offload runnable verification steps to the user.
 
 ## 4. Zero-Manual-Code-Review Delivery Loop
 1. **Slice & Contract**: Propose 1 vertical slice + 3–5 executable assertions (including >=1 negative safety assertion) for human sign-off.

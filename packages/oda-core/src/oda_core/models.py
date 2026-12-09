@@ -68,6 +68,7 @@ class DataSource(BaseModel):
     encrypted_credentials: str | None = None
     secret_ref: str | None = None
     allow_direct_query: bool = True
+    is_default: bool = False
     status: AssetStatus = AssetStatus.ACTIVE
 
 
