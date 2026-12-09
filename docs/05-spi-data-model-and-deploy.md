@@ -103,7 +103,7 @@
 ```text
 open-data-agent/
 ├── .github/workflows/ci.yml           # GitHub Actions CI（ruff + mypy + L1/L2/L3 零 Token 测试）
-├── AGENTS.md / AGENTS_zh.md           # AI-Native 自治开发地图（<100 行，中英自动同步）
+├── AGENTS.md / AGENTS_zh.md           # 仓库协作与门禁约定（面向 AI 编程工具，中英同步）
 ├── features.json                      # 单切片进度表（跨会话交班防失忆）
 ├── LICENSE                            # Apache-2.0
 ├── README.md / README_en.md           # 中文主文档 / 英文文档
@@ -114,22 +114,22 @@ open-data-agent/
 ├── data_pool/                         # 【MVP 文件数据池】数据源/目录双表/指标/血缘/黑名单/角色 YAML + drafts/
 ├── scripts/
 │   ├── seed_demo_warehouse.py         # 一键生成内置电商 Demo SQLite 数仓（3 分钟 Quickstart）
-│   ├── oda_cli.py                     # 交互式 CLI 对话 & FastAPI 网关启动入口
-│   └── record_verification_gif.py     # 自动录制真实 M1 验证动态 GIF
+│   ├── oda_cli.py                     # 交互式 CLI（chat / serve / trace）、/trace 与代理支持
+│   └── oda_mcp_server.py              # 轻量 stdio MCP Server（JSON-RPC 2.0）
 ├── docs/
-│   ├── assets/                        # 统一暗色 SVG 架构/流程图集（11 张）+ demo-verification.gif
-│   ├── engineering/                   # harness-changelog.md（踩坑根因下沉与工作流演进日志）
+│   ├── assets/                        # 架构/流程图（SVG）与场景演示录屏（GIF）
+│   ├── engineering/                   # eval-report.md（量化评测与 Badcase）& harness-changelog.md
 │   └── specs/                         # 12 Golden Cases & 22 业务场景库
 ├── packages/
 │   ├── oda-core/                      # 共享领域模型、SPI Protocol 抽象、加密与多方言 SQL AST 护栏（零厂商耦合）
-│   ├── oda-hub/                       # 控制面数据池仓储、双表目录防覆盖、意图召回、审批流与 FastAPI 网关
-│   ├── oda-agent/                     # LangGraph StateGraph、多方言编译、运行时持久化（禁止直连 oda-hub 存储）
-│   └── oda-adapters/                  # 官方可插拔适配器包（SQLite Demo / Mock BI·Batch·Ingestion·Tracing / 生产扩展）
-├── skills/                            # 【M3】开放领域技能包（SKILL.md + scripts + references）
-├── web/                               # 【M2】User Portal + Release Workbench + Admin Console
+│   ├── oda-hub/                       # 控制面数据池仓储、双表目录防覆盖、混合检索、审批流与 FastAPI 网关
+│   ├── oda-agent/                     # LangGraph StateGraph、Prompt 模板、SQL 编译、运行时持久化（禁止直连 oda-hub）
+│   └── oda-adapters/                  # 可插拔适配器包（SQLite Demo / Mock BI·Batch·Ingestion·Tracing / 生产扩展）
+├── skills/                            # 可复用数据领域技能包（sql-quality-review / metric-reconciliation）
+├── web/                               # 【M2 规划】User Portal + Release Workbench + Admin Console
 └── tests/
-    ├── unit/                          # L1 单元测试（加密、No-Delete AST、黑名单、AST 架构边界校验）
-    ├── contract/                      # L2 SPI 契约测试（Hub 双表隔离/SoD/意图召回、QueryPort/IngestionPort）
-    ├── integration/                   # L3 图与网关集成测试（12 Golden Cases、FastAPI、跨重启 Checkpoint 恢复）
-    └── evals/                         # L4 真实模型（Gemini 等）开放式评测脚本
+    ├── unit/                          # L1 单元测试（加密、No-Delete AST、黑名单、反硬编码与 IntentType 覆盖门禁）
+    ├── contract/                      # L2 SPI 契约测试（Hub 双表隔离/SoD/混合检索、SkillRegistry、MCP Server）
+    ├── integration/                   # L3 图与网关集成测试（12 Golden Cases、8 条路径轨迹断言、FastAPI、Checkpoint）
+    └── evals/                         # 0-Token 量化评测（run_quant_eval.py）& L4 真实模型评测（run_live_eval.py）
 ```

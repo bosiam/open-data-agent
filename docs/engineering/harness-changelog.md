@@ -1,4 +1,4 @@
-# AI-Native 工程护栏演进日志与踩坑沉淀
+# 工程护栏演进日志与踩坑沉淀
 
 > **目的**：沉淀每次实现/实测中踩过的坑，以及开发规范、Lint、测试矩阵与评测体系的演进历史。
 > **铁律（`@poteto` 金字塔原则）**：每条踩坑必须明确写出**“下沉到了哪一层机器约束（API 防呆 / Lint / AST 架构测试 / CI / 评测集）”**，绝不只停留在口头提醒。
@@ -20,10 +20,18 @@
 | 2026-12-08 / M2-00d | `graph.py` 膨胀至 1,139 行，且 M1 确定性兜底里硬编码了电商 Demo 常量（`华东/华北`、`ads_traffic_dau_d`、`dwd_trade_orders_d`、`ods_raw.`、`bl_ods`）与内联 LLM Prompt 字符串 | M1 快速过测时“面向测试硬编码” + 缺少内核去业务化 AST 检查 | **L1 反硬编码 AST 门禁 + 模块拆分**：① 新增 `test_oda_agent_contains_no_hardcoded_data_pool_business_literals` 自动扫描 `data_pool/` 常量防泄漏；② 抽离纯元数据驱动的 [compiler.py](../../packages/oda-agent/src/oda_agent/compiler.py) 与版本化 [prompts/*.md](../../packages/oda-agent/src/oda_agent/prompts/sql_generate.md)；③ 动态读取 `hub_client.list_blacklists()` 与 `SkillRegistryPort` |
 | 2026-12-08 / 全仓闭环审计 | 逐行复盘发现 8 处生产-消费断链：① 新指标审批未落盘 `metrics.yaml`；② 驳回无终止边/上限；③ OLTP 保护靠中文字符串而非 `allow_direct_query`；④ `complexity_check` 未读 `recalled_jobs` 防重；⑤ 召回未剔除敏感列与样本字段；⑥ 中文查表靠 `<=5` 兜底掩盖 `split()` 失效；⑦ 执行写死 `sqlite`；⑧ `oda_cli` 遇 `bind_datasource` 崩溃 | 单端测试未覆盖“写入→消费→下一轮持久化副作用”；小规模 Demo 数据与 `chat_model=None` 掩盖了检索和 Prompt 断链 | **规范与测试闭环升级**：① [AGENTS.md](../../AGENTS.md) / [AGENTS_zh.md](../../AGENTS_zh.md) 新增第 7 条「生产→消费→副作用闭环与五端巡检」；② 新增 [test_closure_and_safety_fixes.py](../../tests/integration/test_closure_and_safety_fixes.py)（含 >6 表去兜底中文召回、下一轮新指标召回、重复任务拦截、敏感列剔除、驳回终止与方言透传） |
 | 2026-12-08 / 混合检索与路由 | ① 接入内存向量后，哈希碰撞多召回 1 张噪音表导致 `all(not allow_direct_query)` 放过 OLTP 拦截；② `sql_only` 排在 `release_gate` 后导致 Spark/Flink/Hive 纯出 SQL 被误挂审批；③ `jobs.yaml` 与 `lineage.yaml` 双写且 Prompt 重复注入；④ 文档未显式区分“已实现”与“规划中” | 模糊检索带噪与 `all()` 逻辑冲突；路由未按副作用风险排序；多表同一事实双写 | **底层护栏 + 架构收敛**：① `InMemoryVectorIndex` 设 `min_score=0.15` + 精确表名优先，安全层改为按主目标表 `tables[0]` 拦截；② 路由顺序固化为 `blocked > sql_only > release_gate > execute`；③ `jobs.yaml` 与 `lineage.yaml` 存储分离、读时投影合一注入 `{lineage_desc}`；④ `03` 节点说明书新增「实现状态」列；⑤ `AGENTS` 新增第 8 条「本地 Review 先行，禁止自动 push」 |
+| 2026-12-09 / 全路径监控与 CLI 入口 | ① Windows UNC 路径跑 `oda_cli.py chat` 报 SQLite `database is locked`；② 引入 `_wrap_node` 后残留旧 `self._trace` 导致 JSONL 每节点双份记录（一条 `0.0 ms` 空行）；③ `release_gate` 挂起与 `/approve` 恢复漏打 Trace；④ 新命令（`trace` / `/trace` / `--proxy`）未同步写入 `README.md` | 仅靠 `pytest tmp_path` 与 `python -c` 替代真实 CLI 冒烟；替代型重构未全局搜索清理旧打点；测试断言过宽（`count >= 8`）；将用户入口文档同步拖延到推送前 | **真实入口冒烟 + 严格轨迹断言 + `AGENTS` 第 9 条**：① `oda_cli.py` 新增 `_sqlite_dir()` 规避 UNC 9P 文件锁并统一 `_print_trace_summary` / `/trace`；② 清理全部节点内旧 `self._trace` 并在 [test_execution_path_tracing.py](../../tests/integration/test_execution_path_tracing.py) 锁死 JSONL 节点序列无重复且 `summary` 非空；③ 新增用户可见命令/端点当次同步双语 `README` |
+| 2026-12-09 / 首轮基础意图与枚举覆盖 | ① `IntentType.META_QA` / `CHITCHAT` 已声明枚举却未接图路由，用户问「有哪些指标」「你好」掉进 `DATA_QUERY` 强跑 SQL；② 跨模块凭记忆猜字段/属性名（`table_name` / `role` / `_get_tier_model` / `prompt_loader`）引发 `AttributeError` 或展示 `None` | 以内部特定用例驱动而非真实用户首轮对话驱动；枚举声明与路由接线脱节无门禁；写代码前未核对 `models.py` 字段定义 | **L1 `IntentType` 覆盖门禁 + 8 条路径断言 + `AGENTS` 第 10 条**：① 新增 `test_all_active_intent_types_are_wired_in_graph` 强制校验所有活跃枚举必接线；② 新增 `deliver_chitchat`、`deliver_meta_qa` 与 `tier_fast` `prompts/intent_classify.md` 语义兜底；③ 补齐 8 条节点序列轨迹测试（含 `source_role` 非 `None` 断言） |
+| 2026-12-09 / 文档排版与去 AI 味 | ① `README.md` 顶部 2 枚 `shields.io` 徽章在本地预览器被当原始 `<svg>` 文本渲染且竖向堆叠；② 文档混入「AI-Native」「11 张统一暗色 SVG」等 AI 味表述，且兄弟文档留存过时计数 | 未区分「面向人类读者的作品集文档」与「面向 AI 工具的协作约束」，未用 `<p><img>` 显式约束远程徽章渲染 | **文档规范（`AGENTS` 第 10 条）**：① 远程徽章统一单行 `<p><img .../></p>`；② 面向人类文档保持克制客观的工程表述，清理 AI 营销词与兄弟文档过时计数 |
 
 ---
 
 ## 二、工作流与规范演进记录
+
+### v0.4（2026-12-09）· 全路径监控、四大执行通道与真实入口门禁
+- **全路径监控与可观测边界**：新增 `TracingPort` + `_wrap_node` 统一节点打点、`GET /api/admin/traces`、CLI `trace` 子命令与交互内 `/trace` 人类可读时间线，明确图内轨迹与外部 **Langfuse** 的职责边界。
+- **四大执行通道收敛**：补齐 `Lane 0 (CHITCHAT)` 与 `Lane 1 (META_QA)` 直出路径 + `tier_fast` `prompts/intent_classify.md` 语义兜底，新增 L1 `IntentType` 路由覆盖门禁与 8 条精确节点序列轨迹测试（全量 70/70 通过）。
+- **规范下沉**：`AGENTS` 增补第 9 条（真实入口冒烟 + 替代重构清理 + 用户文档当次同步）与第 10 条（先核对模型字段再编码 + 人类文档去 AI 味）。
 
 ### v0.3（2026-12-08）· 内核去业务化、Prompt 外置与量化评测闭环
 - **量化评测与 Badcase 闭环**：新增 [run_quant_eval.py](../../tests/evals/run_quant_eval.py) 与 [eval-report.md](eval-report.md)，量化追踪 `Context Recall@K`、SQL/路由准确率、护栏拦截率与 Skill 路由准确率（15/15 = 100%）。

@@ -21,16 +21,24 @@
 > 2. **生成与执行隔离 + 步进权归成功方**：任何 LLM 产出（SQL / Python）绝不直连执行节点，必须经 `sql_validate` 与 `guardrails`；只有真正执行成功才推进状态，失败时将数据库报错原文回喂生成节点修复。
 > 3. **语义不断层**：语义模型不仅用于规划，还直接参与 `semantic_compile` 与 `draft_pipeline`（避免上游读了口径、SQL 生成却读不到的断边问题）。
 
-### 3.1.1 执行图全节点说明书（Node-by-Node 职责与 LLM 边界）
+### 3.1.1 执行图全节点说明书（4 大执行通道 · Node-by-Node 职责与 LLM 边界）
 
-下表逐一说明 `StateGraph` 全部 12 个节点的执行类型、输入/输出状态、核心决策逻辑与失败/回退行为，明确区分 **确定性代码硬约束** 与 **LLM 推理边界**：
+为防止主图随业务场景膨胀，所有请求按底层执行边界收束为 **4 条标准通道**：
+- **Lane 0（`CHITCHAT` 纯对话与帮助）**：`intake → deliver_chitchat → archive_memory`（0 目录、0 数仓、0 审批）；
+- **Lane 1（`META_QA` 只读元数据与知识问答）**：`intake → query_enhance → context_match → deliver_meta_qa → archive_memory`（仅查 `oda-hub` 脱敏目录/血缘/任务/数据源/未来知识库，0 SQL、0 数仓）；
+- **Lane 2（Path A 只读数据消费与分析）**：查数仓 / 内联图表 / `sql_only` / 未来异动只读诊断（免审批）；
+- **Lane 3（Path B / C 生产资产变更与发布）**：指标 / 建表 / 作业 / 公共 BI，强制走 `domain_approval_gate → atomic_commit`。
+
+下表逐一说明 `StateGraph` 全部 14 个节点的执行类型、输入/输出状态、核心决策逻辑与失败/回退行为，明确区分 **确定性代码硬约束** 与 **LLM 推理边界**：
 
 | 阶段 | 节点名 | 执行类型 | 实现状态 | 核心输入 → 输出状态 | 内部决策逻辑（硬规则 vs LLM 边界） | 失败 / 回退去向 |
 |---|---|---|---|---|---|---|
-| **Stage 1** | `1. intake` | **Code 护栏 + LLM 意图** | ✅ 代码护栏与规则意图已实现<br>🚧 `tier_fast` LLM 意图分类规划中 | `raw_query, user_role` → `intent, sql_only, inline_chart, matched_skills, allowed_tool_groups` | **纯 Code 硬执行**：明文密码拦截并脱敏覆写 `raw_query`、物理隐藏 Group E 生产发布工具、解析显式 `sql_only`/`approval_mode` 参数、渐进匹配 `SKILL.md`；**轻量分类**：当前走确定性规则，生产扩展支持 `tier_fast` 结构化输出 | 命中明文密码或非管理员越权“跳过审批” → 直接转 `blocked_refusal` |
+| **Stage 1** | `1. intake` | **Code 护栏 + LLM (`tier_fast`) 意图** | ✅ 已实现（正则高置信快轨 + `tier_fast` `prompts/intent_classify.md` 语义兜底） | `raw_query, user_role` → `intent, sql_only, inline_chart, matched_skills, allowed_tool_groups` | **纯 Code 硬执行**：明文密码拦截并脱敏覆写 `raw_query`、物理隐藏 Group E 生产发布工具、解析显式 `sql_only`/`approval_mode` 参数、渐进匹配 `SKILL.md`；**意图分类**：正则高置信命中直接返回，未命中则由 `tier_fast` 兜底分类 | 命中明文密码/越权 → `blocked_refusal`；命中 `CHITCHAT` → `deliver_chitchat` |
+| **Lane 0** | `deliver_chitchat` | **纯 Code（0 LLM）** | ✅ 已实现 | `raw_query` → `deliverable_status=chitchat, final_answer` | 问候、能力说明与通用帮助直接回复，0 目录召回、0 数仓查询 | 进入 `archive_memory` |
 | **Stage 1** | `2. query_enhance` | **LLM (`tier_fast`) + Code 日期** | ✅ 已实现 | `raw_query, session_turn_summaries(5)` → `canonical_query` | **`tier_fast`（`prompts/query_enhance.md`）** 消解多轮指代（离线回退 `enum_dicts` 枚举替换），严禁猜测表名/列名；**纯 Code** 将“昨天/最近 7 天”换算为绝对日期区间 | 若存在核心口径/统计窗口严重歧义 → 条件边转 `clarify` |
 | **Stage 1** | `clarify` | **Human `interrupt`** | ✅ 已实现 | `canonical_query` → `clarified_details, canonical_query` | 仅在缺关键定义/窗口且无个人偏好默认值时向**提问人本人**同步追问（提问人只做意图澄清，不充当资产审批裁判） | 用户补充后自动恢复并进入 `context_match` |
-| **Stage 1** | `3. context_match` | **纯 Code（0 LLM）** | ✅ 内存向量+BM25 RRF 混合检索、敏感列剔除、血缘/任务投影合一已实现<br>🚧 `existing_dashboards` 数据源与外部 `pgvector` 适配器规划中 | `canonical_query, intent` → `recalled_metrics, recalled_tables, lineage, jobs, domain` | 调用 `HubClient.recall_context`：先按黑名单与 `sensitivity_overrides` 剔除禁用表和 L3/L4 敏感列；命中指标则直拉绑定表，否则走 `HybridRrfRetriever`（精确表名 + 内存向量 + BM25 RRF，SPI 可切外部向量库）；血缘与 `jobs.yaml` 读时投影合一 | 显式请求黑名单表（如 `ods_raw.*`） → 直接转 `blocked_refusal` |
+| **Stage 1** | `3. context_match` | **纯 Code（0 LLM）** | ✅ 内存向量+BM25 RRF 混合检索、敏感列剔除、血缘/任务投影合一、`META_QA` 全目录召回已实现<br>🚧 知识库/看板目录与外部 `pgvector` 适配器规划中 | `canonical_query, intent` → `recalled_metrics, recalled_tables, recalled_data_sources, lineage, jobs, domain` | 调用 `HubClient.recall_context`：先按黑名单与 `sensitivity_overrides` 剔除禁用表和 L3/L4 敏感列；`META_QA` 返回脱敏目录清单；其余路径命中指标直拉绑定表，否则走 `HybridRrfRetriever`（精确表名 + 内存向量 + BM25 RRF）；血缘与 `jobs.yaml` 读时投影合一 | 显式请求黑名单表 → `blocked_refusal`；`intent == META_QA` → `deliver_meta_qa` |
+| **Lane 1** | `deliver_meta_qa` | **纯 Code（0 LLM）** | ✅ 已实现（指标/表/数据源/任务/血缘）<br>🚧 看板与知识库文档盘点规划中 | `recalled_metrics, recalled_tables, recalled_data_sources, recalled_jobs, recalled_lineage` → `deliverable_status=meta_qa, final_answer` | 直接基于 `oda-hub` 脱敏元数据清单结构化回答资产盘点、口径定义与血缘关系，0 SQL 生成、0 数仓执行、0 审批挂起 | 进入 `archive_memory` |
 | **Stage 1** | `4. complexity_check` | **Code 硬路由 + 可选 LLM** | ✅ 元数据 OLTP 保护、防重任务、阶段队列已实现<br>🚧 缺字段 `tier_fast` 边界判定规划中 | `intent, recalled_metrics, recalled_tables, recalled_jobs` → `sop_path, target_dialect, stage_queue` | **纯 Code 一票否决**：① 查 `allow_direct_query=false` 禁直查 OLTP；② 查 `recalled_jobs` 拦截重复在线任务；③ 跨引擎表 Join 强制升 Path B；④ 识别显式方言（Spark/Flink/Hive）；**灰色边界**（现表字段是否足够）规划由 `tier_fast` 辅助且**只许升级、严禁降级** | OLTP / 重复任务 → `blocked_refusal`；异动归因（🚧 v0.3） → 只读旁路诊断子图；其余 → `compile_or_draft` |
 | **Stage 2** | `5. compile_or_draft` | **LLM (`tier_sql`) + Code 双轨** | ✅ Path A 与 `sql_only` 已接入 `tier_sql`；Path B/C 草稿当前走确定性模板<br>🚧 Path B/C 指标/DDL 独立 LLM 模板规划中 | `sop_path, current_stage, recalled_*` → `draft_metric_path / draft_ddl / draft_sql / bi_draft` | Path A 标准指标走 `compiler` 确定性编译；开放查数与 `sql_only` 任务走 **`tier_sql`**（`prompts/sql_generate.md` 注入目录/指标/血缘/任务/Skill）；`staged` 模式下**仅生成当前阶段草稿**（Fail-Fast） | 异构接入遇未注册源库 → `interrupt(bind_datasource)`，非法 `secret_ref` 直接阻断 |
 | **Stage 2** | `6. sql_validate & guardrails` | **纯 Code（0 LLM）** | ✅ L1 AST 已实现<br>🚧 L2 Calcite / L3 `EXPLAIN` 接入规划中 | `draft_sql, draft_ddl, target_dialect` → `normalized_sql` 或 `blocked_reason` | 动态拉取 `oda-hub` 实时黑名单，经 `SqlglotValidator` 校验目标方言 AST（禁删、禁黑名单表/L4 敏感列、自动补 `LIMIT`）；`staged + metric` 阶段外严禁空 SQL | 语法/引擎报错 → **Loop 1** 自愈（当前在执行态实现 1 次自愈）；安全违规 → `blocked_refusal` |

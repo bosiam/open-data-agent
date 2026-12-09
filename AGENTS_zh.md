@@ -21,7 +21,7 @@ uv run pytest -v                             # L1 单测 + AST 架构边界 + L2
 uv run python tests/evals/run_live_eval.py   # L4 真实模型评测（改动 Agent/Prompt/LLM 时必跑）
 ```
 
-## 3. 六条不可违背红线
+## 3. 不可违背红线
 1. **包边界隔离**：`oda-agent` 绝不 `import oda_hub`；`oda-core` 绝不引入厂商/Web/编排框架 SDK。
 2. **禁止物理删除**：绝不注册 `@app.delete` 物理删除路由，只读 SQL 硬拦截 `DROP/DELETE/TRUNCATE`。
 3. **零密钥入库**：严禁提交 `.env`、真实 API Key 或数据库明文密码。
@@ -30,6 +30,8 @@ uv run python tests/evals/run_live_eval.py   # L4 真实模型评测（改动 Ag
 6. **跨文档与中英文自动同步**：修改任意文档后，必同步巡检所有兄弟文档一致性，并**自动同步中英文配对文档**（`AGENTS.md` ↔ `AGENTS_zh.md`、`README.md` ↔ `README_en.md`）。
 7. **生产→消费→副作用闭环与五端巡检**：凡新增 `AgentState` 字段、召回元数据或 `interrupt` 类型，测试必须同时断言三端（上游写入、下游节点/`SpyChatModel` Prompt 消费、下一轮持久化副作用），并同步巡检五端消费者（`graph.py`、`prompts/*.md`、`app.py`、`oda_cli.py`、`docs/03` 实现状态表）。
 8. **本地 Review 先行（禁止自动 push）**：所有代码与文档修改在跑完门禁后仅保留在本地，等人工 review 确认后再执行 `git commit / push`。
+9. **真实入口冒烟 + 替代重构清理 + 用户文档当次同步**：改动 CLI/HTTP 入口前必须真实运行一次入口命令（不以 `tmp_path` 替代）；替代型重构必全局搜索清理旧路径；新增用户可见命令/参数/端点当次同步双语 `README`。
+10. **模型字段先核对 + 人类文档去 AI 味**：跨模块访问 Pydantic/类字段前先读定义文件，不凭记忆猜测；面向人类读者的 `README`/`docs` 保持克制客观的工程表述，远程徽章统一单行 `<p><img></p>`。
 
 ## 4. 免人工看代码 · 5 步自治交付循环
 1. **切片与验收契约**：提出 1 个垂直切片 + 3~5 条可执行验收断言（含至少 1 条负向安全断言），由人类拍板（1 分钟）。

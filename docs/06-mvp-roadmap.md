@@ -12,7 +12,7 @@
 |---|---|---|
 | **1. 交互与分包** | `oda-agent` 与 `oda-hub` 物理分包，控制面强制走 `HubClient`（MVP 注入 `InProcessHubClient`），执行面走 Skills → SPI Adapter | 暂不拆成多进程/K8s 微服务；MCP Server 暴露延后至 v0.2 |
 | **2. 需求与路径** | **只做 2 类需求**：**即席查询（路径 A）+ BI 看板（路径 A / 单门禁发布）**（覆盖《22 业务场景库》前 11 例） | 数据 API、用户标签、特征工程、生产流/批作业、定时调度、异动并行诊断子图全部延后至 v0.2~v0.3 |
-| **3. 数据池与持久化** | 慢变配置通过 `HubRepository` 先走 `YamlFileHubRepository`（`data_pool/*.yaml` + `drafts/` 独立追加，零向量库）；**会话、Checkpoint、滑动摘要与个人记忆从 MVP 起直接落本地 SQLite (`oda_runtime.db`)** | 暂不写后台前端 CRUD 表单、暂不上独立向量库/ES/Redis；**等 Agent 流程稳定后**无缝切换为 `SqlAlchemyHubRepository`（Postgres）与 Level 1 `pgvector` |
+| **3. 数据池与持久化** | 慢变配置通过 `HubRepository` 先走 `YamlFileHubRepository`（`data_pool/*.yaml` + `drafts/` 独立追加，内置轻量内存向量 + BM25 RRF 混合检索）；**会话、Checkpoint、滑动摘要与个人记忆从 MVP 起直接落本地 SQLite (`oda_runtime.db`)** | 暂不写后台前端 CRUD 表单、暂不强绑独立外部向量库/ES/Redis；**等 Agent 流程稳定后**通过 `VectorIndexPort` / `HubRepository` 无缝切换为 Postgres + `pgvector` |
 | **4. 编排与安全** | LangGraph 极简 6 节点 `StateGraph` + 意图按需召回 + `SqlglotValidator`（L1 多方言/只读/禁删/黑名单）+ 双角色 RBAC + 可配置 SoD；MVP Key 走 `.env` 读取 | 暂不做多轮复杂自愈（先支持 1 次自动改写 + 清晰报错）；不强依赖 Embedding 模型（Level 0 BM25 + 别名匹配）；L2 Calcite Sidecar 与外部审批流延后 |
 | **5. 统一后台 UI** | **MVP v0.1 不重做后台界面**：数据池直接编辑 `data_pool/*.yaml` 或调极简 FastAPI 接口，仅提供最小对话测试入口 + Release 审批 API/极简页 | 完整 Web 管理后台（目录/指标可视化 CRUD + DB 加密 Key 管理 + 会话控制 + 黑名单配置）在流程验证通过后的 **M1.5 / M2** 无缝切入 |
 
@@ -26,5 +26,32 @@
 |---|---|---|---|
 | **M0 · 骨架与基准** | ✅ **已完成** | 1. 确立 **12 个 Golden Cases**（[mvp-v0.1-golden-cases.md](specs/mvp-v0.1-golden-cases.md)）；<br>2. 搭建 `oda-core`、`oda-hub`、`oda-agent`、`oda-adapters` 四包骨架与最小 SPI `Protocol`（含 `HubClient`、`HubRepository`、`IngestionPort`）；<br>3. 建立 `data_pool/` 电商种子 YAML 与 `tests/contract/`、`test_architecture_boundaries.py`。 | `ruff` / `mypy` / `pytest` 全部 0 报错；AST 硬拦截跨包违规与物理删除；零硬编码密钥。 |
 | **M1 · MVP v0.1（文件池 + Agent 闭环）** | ✅ **已完成（`v0.1.0` 已开源）** | 1. 交付 **`YamlFileHubRepository`** 与 `InProcessHubClient`（零向量库/Embedding 依赖；会话/Checkpoint/滑动摘要落本地 SQLite）；<br>2. 交付 **LangGraph 6 阶段核心图**（含 `query_enhance` 绝对时间与多轮补全、意图驱动召回、L1 多方言 AST 护栏、SQL 报错自愈、`interrupt()/Command` 单门禁与可配置 SoD）；<br>3. 交付 **FastAPI 网关 + 交互式 CLI**（支持 Gemini/OpenAI/DashScope/DeepSeek/Ollama）与动态验证 GIF。 | L1/L2/L3 **30/30** 零 Token 回归全绿（含全部 12 Golden Cases 与 5 个安全/OLTP/禁删/SoD 负向用例）；L4 真实 Gemini 开放式评测 **8/8** 通过。 |
-| **M2 · v0.2（Excel 上传 + DB 后台 + 生产 Adapter）** | ⏳ 规划中 | 1. **Excel/CSV 上传自动落表**（DuckDB/SQLite 并自动注册物理镜像）；<br>2. **文件池无缝切换 DB 后台**：上线 `SqlAlchemyHubRepository`（SQLite/Postgres，通过同一套 L2 契约测试）+ Web 管理后台（数据源/目录/指标/黑名单 CRUD、LLM Fernet 加密 Key 管理、Release Workbench）；<br>3. 扩展出口：**指标数据 API 网关**；挂载首批生产外部 Adapter（`CatalogPort`/`LineagePort`/`QueryPort`/`BatchComputePort`/`BIPort`）；验证 `HttpHubClient` 拆分部署与 MCP Server。 | `data_pool/*.yaml` 一键导入 DB，**`oda-agent` 零改动**通过全部 M1 用例；跑通 Excel 上传分析（案例 21）、案例 12~15（API）与案例 19。 |
+| **M2 · v0.2（安全接入 + 语义治理 + 后台）** | 🚧 **推进中** | **已完成**：Mock MySQL→ClickHouse 安全接入、`jobs.yaml`、`sql_only`（含 Spark/Flink/Hive）、分阶段域审批 Loop、免 BI 内嵌 ECharts、内存向量+BM25 RRF 混合检索、全路径轨迹监控与 `/trace`、`META_QA`/`CHITCHAT` 直出、stdio MCP 与 15 项量化评测；<br>**待推进**：见下方 §6.3（领域知识库、一致性维度字典、AST 语义编译器、声明式规则引擎检查点、Web 会话页内联图表）、Excel/CSV 上传自动落表与 `SqlAlchemyHubRepository`（Postgres）后台。 | 当前已达成 **70/70** L1–L3 自动化测试 + **15/15** 量化评测通过；全部 M2 完成后打通 `data_pool/*.yaml` 一键入库与 Web 门户闭环。 |
 | **M3 · v0.3 / 开源 v1.0** | ⏳ 规划中 | 1. 扩展：**异构数据接入（`IngestionPort` + `ingestion_skill`，如 MySQL → ClickHouse/Hive，案例 22）**、标签/特征、`SchedulerPort` 调度适配器与异动并行诊断子图（案例 20）；<br>2. 开放 **`SkillRegistryPort`（热插拔行业 `SKILL.md` 技能包）**、上线 Level 1/2 向量案例记忆与 Bad Case 回流、可选 L2 SQL 静态校验 Sidecar、后台 Checkpoint Time-Travel Fork；<br>3. 完善 `docker-compose.quickstart.yml`、`22-Case Eval` CI 基准与 Adapter 开发指南，正式开源发布。 | 全量 22 场景 Eval 达标；新用户一条命令 5 分钟拉起独立演示环境。 |
+
+---
+
+## 6.3 下一版本 TODO 清单（v0.2 语义层与知识库升级）
+
+- [ ] **领域知识库模块（`data_pool/knowledge/`）**
+  - 维护版本化知识资产：`sql_examples.yaml`（Few-Shot 黄金 SQL 范例）、`business_docs.yaml`（业务口径/避坑/大促说明）、`dashboards.yaml`（BI/Tableau 看板与底表口径映射，打通已预留的 `existing_dashboards`）。
+  - 复用 `oda-hub` 现有 `HybridRrfRetriever`（内存向量 + BM25 RRF，兼容 `VectorIndexPort`）在 `recall_context()` 中按需召回 Top-K 知识片段。
+  - 消费闭环：`DATA_QUERY` / `ETL` 注入 `sql_generate.md`；`META_QA` 支持查询已有看板与业务规则；后续支持将审批驳回/人工纠错回流沉淀。
+- [ ] **全局一致性维度字典（`data_pool/dimensions.yaml` + `MetricSpec` 扩展）**
+  - 按基数分层：低基数维度（< 100 值，如 `region` / `channel` / `status`）维护静态 `values` + `value_aliases`（如「小程序」→ `'mini_program'`）与层级 `hierarchy`；高基数维度（`brand` / `sku_name` / `city`）仅声明 `cardinality: high` + `lookup_urn` 动态检索。
+  - `catalog_overlays.yaml` 列级引用 `dimension_ref`（消除多表重复抄 `enum_dicts`）。
+  - `MetricSpec` 新增 `allowed_dimensions`、`time_grains`、`aggregation_type`（`additive | semi_additive | non_additive`）与可选 `dim_joins`。
+- [ ] **SQL 拼装层升级（`SemanticQueryPlan` → `sqlglot` AST 轻语义编译器）**
+  - `packages/oda-agent/src/oda_agent/compiler.py` 从单表字符串拼接升级为「`SemanticQueryPlan` → `sqlglot` AST 编译」，支持多方言时间粒度函数（ClickHouse `toStartOfMonth` / Spark `date_trunc` / SQLite `strftime`）。
+  - 维度值按 `value_aliases` 确定性归一后写入 `WHERE`；按 `dim_joins` 白名单自动补齐维表 `LEFT JOIN`。
+  - 在 `compiler.py` + `guardrails` 拦截不可加指标（如日表 `dau`）跨天误 `SUM` 及未授权维度下钻，并将维度值映射与可加性约束同步注入 `sql_generate.md`。
+- [ ] **声明式规则引擎检查点（`data_pool/governance_rules.yaml` + `PolicyEnginePort` SPI）**
+  - 分层作用域与合并策略：`global → domain/role → table/datasource`，安全红线采用 `tighten_only`（局部不可放宽），资源配额采用 `specific_wins`（局部覆写，如全局最多查 365 天、`trade.dwd_trade_orders_d` 局部限 90 天）。
+  - 规则覆盖：时间跨度上限（`max_time_range_days`）、大表分区过滤必填（`require_partition_filter`）、行数上限与默认裁剪（`default_limit` / `max_limit`）、最大关联表数（`max_join_tables`）、禁 `SELECT *`、禁无 `ON` 笛卡尔积、子查询嵌套深度、跨引擎/OLTP 保护、`EXPLAIN` 预估扫描行数与超时兜底，并统一收编 `blacklists.yaml`。
+  - 4 级动作与三段式检查点（**全部共用同一份 `governance_rules.yaml`**，避免规则漂移）：
+    1. **全局语义短路（`query_enhance` 后）**：相对时间归一为绝对区间后，超全局上限（如全局 1 年、用户查「最近两年」）直接短路拦截/提示缩小范围，不走后续召回与 SQL 生成；
+    2. **表级前置检查（`context_match` / `complexity_check`）**：命中目标表后合并 `effective_rules`，超局部表上限（如大表限 90 天、用户查半年）或命中 OLTP/黑名单立即短路，同时将生效配额注入 `sql_generate.md`；
+    3. **后置 AST 兜底（`guardrails`）**：用 `sqlglot` AST 做最终确定性校验，执行 `AUTO_REWRITE`（自动补齐/裁剪 LIMIT）、`FEEDBACK_RETRY`（回流重写 1 次）、`WARN`（软提醒放行）或 `BLOCK`（硬拦截落审计），并将命中规则写入 `execution_trace`。
+- [ ] **Web 会话页内联图表渲染（双轨展示）**
+  - 默认轨：前端直接消费 `POST /api/chat` 已返回的 `chart_spec`（ECharts `option` JSON），在会话消息卡片内原生渲染交互式图表（支持 hover/缩放/导出 PNG）；CLI 侧同步支持导出单文件 `.html` 浏览器预览。
+  - 高级分析轨：对接 `SandboxPort` 隔离沙箱跑 Python（`pandas`/`matplotlib`/`seaborn`），对热力图、箱线图、留存矩阵、回归预测等复杂统计图返回 PNG/SVG 附件并在会话页内直接展示。

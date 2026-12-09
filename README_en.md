@@ -2,112 +2,162 @@
 
 [中文文档](README.md) | English
 
-> An open-source, vendor-neutral **Enterprise Data Agent Platform** built on **LangGraph deterministic state machines**, a **Dual-Plane (Control Hub + Execution Skills/SPI)** architecture, and a **lightweight pure-Python local quickstart** (no external middleware required).
+<p>
+  <img src="https://img.shields.io/badge/L1--L3%20Tests-70%2F70%20PASSED-2ea44f?style=flat" alt="Tests" />
+  <img src="https://img.shields.io/badge/Quant%20Eval-15%2F15%20%28100%25%29-2ea44f?style=flat" alt="Quant Eval" />
+  <img src="https://img.shields.io/badge/Live%20Gemini%20Eval-8%2F8%20PASSED-0969da?style=flat" alt="Live Gemini Eval" />
+  <img src="https://img.shields.io/badge/Blacklist%20Leak-0%25-2ea44f?style=flat" alt="Security" />
+  <img src="https://img.shields.io/badge/Python-3.12%2B-3776ab?style=flat" alt="Python" />
+  <img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat" alt="License" />
+</p>
 
-![Open Data Agent Live Verification](docs/assets/demo-verification.gif)
+> **An open-source, production-governed Enterprise Data Agent Platform** — built to eliminate the 5 failure modes of naive Text-to-SQL demos: **metric drift, direct OLTP abuse, PII/secret leakage, ungoverned asset mutations, and black-box debugging**.
+> Powered by a **deterministic LangGraph state machine** and **Control Plane (`oda-hub`) / Execution Plane (Skills → SPI Adapters) decoupling**, with a lightweight pure-Python core that runs locally in 3 minutes.
+
+---
+
+## Production Design: Solving 5 Core Enterprise Data Agent Challenges
+
+| Challenge | Limitation of Pure-LLM Approaches | Open Data Agent Architecture |
+|---|---|---|
+| **Metric Consistency** | Free-form SQL generation causes metric drift across turns | **Dual-Track SQL**: deterministic compilation for standard metrics (0 hallucination) + `tier_sql` with dialect hints & L1 AST guardrails for ad-hoc/DDL/ETL |
+| **Security Boundaries** | Soft prompt instructions cannot prevent destructive or PII queries | **Code-Enforced Gates**: AST No-Delete, intake plaintext secret redaction, table & L3/L4 column blacklist stripping, OLTP protection |
+| **Asset Governance** | Direct writes or missing domain-owner separation of duties | **Staged Domain-Owner Loop (Fail-Fast + SoD)**: `metric_owner → data_eng_owner → bi_owner`; upstream rejection stops downstream waste |
+| **Observability** | Opaque execution; hard to inspect routing, latency, or failures | **Full-Path Node Tracing**: per-turn `[Trace <id>]` path & latency, in-chat `/trace` timeline, zero-intrusion **Langfuse** callback hook |
+| **Eval & Regression** | Ad-hoc manual checks without quantitative benchmarks | **4-Layer Test Pyramid**: 70 deterministic 0-token tests (8 node-trajectory checks + AST architecture gates) + 15 quantitative evals + `BC-01`–`BC-04` closure |
+
+---
+
+## Live Demos
+
+### 1. Quantitative Agent & Skill Eval (Recall@K / Accuracy / Badcase Log) + stdio MCP
+
+![Agent & Skill Quantitative Eval and MCP Demo](docs/assets/demo-quant-eval.gif)
+
+### 2. Safe MySQL → ClickHouse Ingestion (Secret Redaction / L4 Strip) + Staged Approval Loop
+
+![Safe Ingestion and Staged Domain-Owner Loop Demo](docs/assets/demo-ingestion-and-staged.gif)
+
+### 3. Full-Path Execution Timeline (CLI `/trace` & `GET /api/admin/traces`)
+
+```text
+You> 看一下现在有哪些指标
+  [Trace trace_2233253b09] intake -> query_enhance -> context_match -> deliver_meta_qa -> archive_memory (558.2 ms)
+
+You> /trace
+Trace: trace_2233253b09 | Session: cli_69eb0aba | Steps: 5 | Total: 558.2 ms
+----------------------------------------------------------------------------
+   1. [OK   ] intake               (  93.0 ms) | intent=meta_qa sql_only=False inline_chart=False
+   2. [OK   ] query_enhance        (  11.2 ms) | canonical=看一下现在有哪些指标
+   3. [OK   ] context_match        ( 358.6 ms) | metrics=3 tables=3 lineage=3
+   4. [OK   ] deliver_meta_qa      (   0.1 ms) | meta_qa metrics=3 tables=3 sources=3
+   5. [OK   ] archive_memory       (  95.4 ms) | ok
+```
 
 <details>
-<summary>▶ Scene Demo 1: Quantitative Agent &amp; Skill Evaluation (Recall@K / Accuracy / Badcase Log) + stdio MCP Server</summary>
+<summary>▶ More Demo: End-to-End Interactive Querying &amp; Live Gemini Verification</summary>
 
-![Quantitative Eval & MCP Demo](docs/assets/demo-quant-eval.gif)
+![Open Data Agent Live Verification Demo](docs/assets/demo-verification.gif)
 
 </details>
 
-<details>
-<summary>▶ Scene Demo 2: Safe MySQL → ClickHouse Ingestion (Plaintext Secret Redaction / L4 Stripping) + Staged Domain-Owner Loop</summary>
+---
 
-![Safe Ingestion & Staged Approval Demo](docs/assets/demo-ingestion-and-staged.gif)
+## Architecture & Four Execution Lanes
 
-</details>
-
-## Architecture Overview (Dual-Plane + Pull/Push Lineage)
+### Overall Architecture: Dual-Plane Decoupling (Modular Monolith → Zero-Code-Change Split)
 
 ![Open Data Agent Architecture](docs/assets/architecture.svg)
 
-## Core Highlights
+### Execution Flow: 4 Standard Lanes (Lane 0–3) + Fail-Fast Staged Approvals
 
-- **Dual-Plane Architecture (Control Hub + Execution SPI)**:
-  - **Control & Context Plane (`oda-hub`)**: Unified registry for data sources (`oltp_business` / `olap_warehouse` / `uploaded_file`), dual-table catalog mirrors & business overlays, static job catalog (`jobs.yaml`), metrics, lineage, blacklists, LLM routing, and domain-owner release approvals.
-  - **Data & Execution Plane (`Skills → SPI Adapters`)**: Agent invokes `query_skill`, `ingestion_skill`, `batch_job_skill`, `stream_job_skill`, and `bi_skill` backed by pluggable SPI adapters (`oda-adapters`), reporting execution results and lineage back to `oda-hub`.
-- **Modular Monolith (`oda-core`, `oda-hub`, `oda-agent`, `oda-adapters`)**: `oda-agent` never imports `oda-hub` storage directly; switches seamlessly between `InProcessHubClient` (MVP single process) and `HttpHubClient` (split deployment).
-- **Adaptive 3-Path SOP + Staged Domain-Owner Approval Loop**:
-  - **Path A (Zero-Gate Fast Path)**: Supports `sql_only` (0 DB calls, validated SQL only), read-only sandbox queries, **inline ECharts `chart_spec` without external BI**, and private BI drafts.
-  - **Path B / C (Configurable `staged` / `bundled` Approvals)**: In `staged` mode, advances sequentially across domain owners (`metric_owner` → `data_eng_owner` → `bi_owner`) with Fail-Fast rejection and auto-execution on final commit; enforces configurable SoD (`approver != applicant`), plaintext secret redaction, OLTP protection, and **No Physical Delete**.
-- **Intent-Driven Recall, Dual-Track Multi-Dialect SQL & Hybrid Retrieval**: Deterministic `SemanticPort` compilation for standard metrics + LLM/Dialect Hints for ad-hoc/DDL/ETL; built-in **in-memory Vector + BM25 RRF hybrid retrieval** with pluggable `VectorIndexPort` SPI for `pgvector`, Qdrant, or Milvus with zero LangGraph node changes.
-- **Multi-Provider LLM & Full Observability**: Supports **Gemini**, OpenAI, DashScope, DeepSeek, Ollama/vLLM via `langchain-core` + `langchain-openai`, with per-step tracing ready for **Langfuse** / OpenTelemetry.
+- **Lane 0 (`CHITCHAT`)**: `intake → deliver_chitchat → archive_memory` (0 catalog / 0 DB calls)
+- **Lane 1 (`META_QA`)**: `intake → query_enhance → context_match → deliver_meta_qa → archive_memory` (sanitized metrics/tables/sources/lineage/jobs inventory, 0 SQL)
+- **Lane 2 (Path A Read-Only Analytics)**: Standard queries, **inline ECharts without external BI**, and **Spark/Flink/Hive/ClickHouse `sql_only` delivery** (0 approvals)
+- **Lane 3 (Path B/C Governed Writes)**: Metrics, DDL/ETL jobs, and public BI dashboards routed through staged domain-owner approvals (`staged` / `bundled`) with auto-execution on commit
+
+![Open Data Agent LangGraph StateGraph Flow](docs/assets/stategraph-flow.svg)
+
+---
+
+## Key Engineering Trade-offs & Closed-Loop Badcases
+
+| Engineering Challenge / Badcase | Root Cause | Decision & Automated Gate |
+|---|---|---|
+| **Avoid heavy vector DB lock-in for MVP** | External vector DBs raise onboarding friction, while pure keywords miss semantics | Built-in **in-memory Vector + BM25 RRF hybrid retriever** (`HybridRrfRetriever`) with pluggable `VectorIndexPort` SPI (`pgvector` / Qdrant / Milvus) |
+| **Keep orchestration kernel domain-agnostic** | Rapid prototyping leaks demo table names and enum literals into agent code | Extracted `compiler.py` + versioned `prompts/*.md`, enforced by L1 **AST anti-hardcoding** and **`IntentType` route-coverage** gates |
+| **`BC-01` Plaintext secret persisted to memory** | Blocked turn still archived raw `raw_query` into SQLite `task_messages` | Redact `raw_query=[REDACTED_PLAINTEXT_SECRET]` at `intake` + L3 SQLite persistence assertion |
+| **`BC-02`–`BC-04` State-machine edge cases** | Over-broad empty-SQL exemption, duplicate BI draft overwrite, stale API status | Locked down via regression tests and 8 exact node-trajectory assertions ([eval-report.md](docs/engineering/eval-report.md)) |
+
+---
 
 ## 3-Minute Quickstart
 
+### A. 1-Minute Offline Verification (0 API Keys, 0 Tokens)
+
 ```bash
 cd open-data-agent
-cp .env.example .env
-# Fill in GEMINI_API_KEY (default: gemini-3.5-flash-lite), OPENAI_API_KEY, DASHSCOPE_API_KEY, or OLLAMA_BASE_URL
-
-# 1. Run deterministic L1/L2/L3 test suite (70 tests, including 8 full-path trajectory checks)
 uv sync --dev
-uv run pytest -v
 
-# 2. Run quantitative Agent & Skill evaluation (Recall@K / Accuracy / Guardrails + Badcase Report)
+# 1. Run 70 deterministic L1/L2/L3 tests (12 Golden Cases, 8 trajectory assertions, AST gates)
+uv run pytest -q
+
+# 2. Run 15 quantitative Agent & Skill evals and generate the Badcase report
 uv run python tests/evals/run_quant_eval.py --write-report docs/engineering/eval-report.md
-
-# 3. Launch stdio MCP Server for AI CLI tools (Claude Code / Codex / Cursor)
-uv run python scripts/oda_mcp_server.py
-
-# 4. Start interactive CLI chat (prints per-turn [Trace <id>] path & latency; supports --proxy or .env HTTP_PROXY)
-uv run python scripts/oda_cli.py chat --provider gemini
-# In-chat commands: /trace [trace_id] (human-readable timeline) | /releases | /approve | /reject | /quit
-
-# 5. Query human-readable execution trace timelines offline
-uv run python scripts/oda_cli.py trace --last 30
-uv run python scripts/oda_cli.py trace --trace-id <trace_id>
-
-# 6. Or launch FastAPI Gateway + Swagger UI (http://127.0.0.1:8000/docs, includes GET /api/admin/traces)
-uv run --with uvicorn python scripts/oda_cli.py serve --provider gemini
-
-# 7. Run L4 live Gemini evaluation suite (8 open-ended/i18n/multi-turn/security cases)
-uv run python tests/evals/run_live_eval.py
 ```
 
-## Verification Results
+### B. Interactive Usage (CLI + `/trace` + MCP + FastAPI)
+
+```bash
+cp .env.example .env
+# Fill in GEMINI_API_KEY (or OPENAI / DASHSCOPE / DEEPSEEK / OLLAMA), optional HTTP_PROXY
+
+# 3. Start interactive CLI (prints [Trace <id>] per turn; supports /trace, /releases, /approve, /reject)
+uv run python scripts/oda_cli.py chat --provider gemini
+# Behind a proxy: uv run python scripts/oda_cli.py chat --provider gemini --proxy http://127.0.0.1:7897
+
+# 4. Query human-readable execution timelines offline
+uv run python scripts/oda_cli.py trace --last 30
+
+# 5. Launch stdio MCP Server (connect Claude Code / Codex / Cursor directly to catalog & skills)
+uv run python scripts/oda_mcp_server.py
+
+# 6. Launch FastAPI Gateway + Swagger UI (http://127.0.0.1:8000/docs, includes GET /api/admin/traces)
+uv run --with uvicorn python scripts/oda_cli.py serve --provider gemini
+```
+
+---
+
+## Verification Baseline
 
 | Test Layer | Scope | Result |
 |---|---|---|
 | **L1 Unit** | Fernet encryption & masking, No-Delete SQL AST, Blacklist, MySQL→CK DDL, per-tier model routing, prompt templates, `IntentType` route coverage & anti-hardcoding AST gate | ✅ **13/13 PASSED** (0 tokens) |
 | **L2 SPI Contract** | `YamlFileHubRepository` dual-table isolation & `drift_warning`, No-Delete, SoD, `HybridRrfRetriever` (Vector+BM25 RRF), `SkillRegistryPort`, `OdaMcpServer` | ✅ **12/12 PASSED** (0 tokens) |
-| **L3 Graph & API** | All **12 Golden Cases (`GC-01`–`GC-12`)** + 8 full-path trajectory tests (`META_QA` / `CHITCHAT` / staged loop / short-circuits) + MySQL→CK + Spark/Flink/Hive `sql_only` + inline ECharts + FastAPI `/api/admin/traces` | ✅ **45/45 PASSED** (0 tokens) |
+| **L3 Graph & API** | All **12 Golden Cases (`GC-01`–`GC-12`)** + 8 full-path trajectory checks (`META_QA` / `CHITCHAT` / staged loop / short-circuits) + MySQL→CK + Spark/Flink/Hive `sql_only` + inline ECharts + FastAPI `/api/admin/traces` | ✅ **45/45 PASSED** (0 tokens) |
 | **Quantitative Eval** | `Context Recall@K` (100%, 0 leaks), SQL/Route Accuracy (100%), Guardrail Recall (100%), Skill Routing (100%) + Badcase Log ([eval-report.md](docs/engineering/eval-report.md)) | ✅ **15/15 PASSED** (0 tokens) |
 | **L4 Live LLM Eval** | Live **`gemini-3.5-flash-lite`**: open-ended CN/EN queries, metric-filtered details, multi-turn follow-up, guardrails, SoD | ✅ **8/8 PASSED** |
 
-## AI-Native Engineering Discipline & Reusable Assets
+---
 
-- **CLI Agent Workflow & 4 Hard Gates**: [AGENTS.md](AGENTS.md) (Claude Code / Codex engineering contract) + Red-First TDD + Independent Read-Only Reviewer;
-- **Traceable Acceptance & Badcase Loop**: [docs/engineering/eval-report.md](docs/engineering/eval-report.md) (quantitative metrics + `BC-01`–`BC-04` root-cause log) & [docs/engineering/harness-changelog.md](docs/engineering/harness-changelog.md);
-- **Reusable Domain Skills & MCP**: [skills/sql-quality-review/SKILL.md](skills/sql-quality-review/SKILL.md), [skills/metric-reconciliation/SKILL.md](skills/metric-reconciliation/SKILL.md), and [scripts/oda_mcp_server.py](scripts/oda_mcp_server.py) (JSON-RPC 2.0 stdio MCP).
+## Roadmap
 
-## Scope & Roadmap
-
-- **`v0.1.0` (Released)**: Modular 4-package monolith, YAML metadata pool + SQLite runtime persistence, LangGraph `StateGraph`, multi-dialect `sqlglot` L1 guardrails, interactive CLI & FastAPI Gateway, Gemini/OpenAI/DashScope/DeepSeek/Ollama support.
-- **`v0.2` (In Progress)**: ✅ Completed Mock MySQL→ClickHouse ingestion, `jobs.yaml`, `sql_only`, staged domain-owner approval loop, and inline ECharts without external BI; next up: Excel/CSV auto-ingest, `SqlAlchemyHubRepository` (Postgres) + Web Admin Console, and Metric Data API gateway.
-- **`v0.3` / `v1.0` (Planned)**: Production `IngestionPort` / `SchedulerPort` adapters, parallel anomaly diagnosis subgraph (`Subgraph + Send`), pluggable `SKILL.md` ecosystem.
+- **`v0.1` (Completed)**: 4-package modular monolith, YAML pool + SQLite runtime, LangGraph orchestration, multi-dialect `sqlglot` guardrails, interactive CLI & FastAPI Gateway.
+- **`v0.2` (In Progress)**: Completed full-path tracing, Vector + BM25 RRF hybrid retrieval, MySQL→ClickHouse ingestion, `sql_only`, staged domain approvals, `META_QA`/`CHITCHAT`; next: **domain knowledge base, conformed dimension dictionary, AST semantic SQL compiler, declarative rule engine checkpoint**, and Web UI inline chart rendering ([06-mvp-roadmap.md](docs/06-mvp-roadmap.md)).
+- **`v0.3` / `v1.0` (Planned)**: Production external adapters, parallel anomaly diagnosis subgraph (`Subgraph + Send`), `SqlAlchemyHubRepository` (Postgres) + Web Admin Console.
 
 ## Project Structure
 
-- `packages/oda-core/` — Shared Pydantic domain models, SPI `Protocol` contracts, Fernet encryption, and multi-dialect `sqlglot` AST guardrails (zero vendor lock-in).
-- `packages/oda-hub/` — Control & Context Hub (`YamlFileHubRepository`, `InProcessHubClient`, intent-driven recall, RBAC/SoD release approvals, FastAPI Gateway).
-- `packages/oda-agent/` — LangGraph `StateGraph` orchestration kernel, dual-track multi-dialect SQL compilation, staged domain-owner loop, and SQLite runtime persistence (never imports `oda-hub` storage directly).
-- `packages/oda-adapters/` — Pluggable SPI adapters (`SqliteQueryAdapter`, `MockMySqlCatalogAdapter`, `MockBIAdapter`, `MockBatchAdapter`, `MockIngestionAdapter`, `JsonlFileTracingAdapter`).
-- `data_pool/` — MVP YAML metadata pool (data sources, dual-table catalog, job catalog, metrics, lineage, blacklists, roles) and `drafts/` isolation directory.
-- `scripts/` — Local demo warehouse seeder (`seed_demo_warehouse.py`) and interactive CLI (`oda_cli.py`).
-- `tests/` — L1 unit, L2 SPI contract, L3 graph & API integration, and L4 real-LLM evals.
+- `packages/oda-core/`: domain models, SPI protocols, Fernet encryption, multi-dialect `sqlglot` AST guardrails
+- `packages/oda-hub/`: metadata pool, hybrid retriever, RBAC/SoD approvals, FastAPI Gateway
+- `packages/oda-agent/`: LangGraph orchestration kernel, prompt templates, SQL compiler, SQLite runtime store
+- `packages/oda-adapters/`: pluggable external adapters (warehouse, catalog, BI, ingestion, tracing)
+- `skills/` & `scripts/`: reusable domain skills ([sql-quality-review](skills/sql-quality-review/SKILL.md), [metric-reconciliation](skills/metric-reconciliation/SKILL.md)), interactive CLI (`oda_cli.py`), and stdio MCP server (`oda_mcp_server.py`)
 
-## Architecture Documentation
+## Documentation & License
 
-- Complete modular architecture & specs (Chinese, with 11 dark-theme SVGs): [docs/README.md](docs/README.md)
-- 12 Golden Acceptance Cases & Testing Pyramid: [docs/specs/mvp-v0.1-golden-cases.md](docs/specs/mvp-v0.1-golden-cases.md)
-- AI-Native Engineering Guide: [AGENTS.md](AGENTS.md) | [AGENTS_zh.md](AGENTS_zh.md)
-- Contributing & Custom Adapter Guide: [CONTRIBUTING.md](CONTRIBUTING.md)
-- Security Policy: [SECURITY.md](SECURITY.md)
-
-## License
-
-Licensed under the [Apache-2.0](LICENSE) License.
+- System Architecture & Design Docs: [docs/README.md](docs/README.md)
+- Golden Acceptance Cases & Quantitative Eval: [docs/specs/mvp-v0.1-golden-cases.md](docs/specs/mvp-v0.1-golden-cases.md) | [docs/engineering/eval-report.md](docs/engineering/eval-report.md)
+- Engineering Changelog: [docs/engineering/harness-changelog.md](docs/engineering/harness-changelog.md)
+- Repository Conventions (for AI coding tools): [AGENTS.md](AGENTS.md) | [AGENTS_zh.md](AGENTS_zh.md)
+- Contributing, Security & License: [CONTRIBUTING.md](CONTRIBUTING.md) | [SECURITY.md](SECURITY.md) | [Apache-2.0](LICENSE)
