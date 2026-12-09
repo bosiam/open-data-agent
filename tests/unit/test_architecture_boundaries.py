@@ -15,6 +15,7 @@ import pytest
 import yaml
 from oda_agent.model_router import BuiltinLangChainRouter
 from oda_agent.prompt_loader import PromptLoader
+from oda_core.models import IntentType
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGES_DIR = ROOT / "packages"
@@ -146,6 +147,9 @@ def test_prompt_templates_exist_and_render_cleanly() -> None:
         preview_rows=[{"a": 1}],
     )
     assert "SELECT 1" in rendered_ans
+    rendered_intent = loader.render("intent_classify", raw_query="有哪些指标")
+    assert "meta_qa" in rendered_intent
+    assert "chitchat" in rendered_intent
 
 
 def test_model_router_resolves_per_tier_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -166,3 +170,18 @@ def test_model_router_resolves_per_tier_overrides(monkeypatch: pytest.MonkeyPatc
     assert router.resolve_config(provider="gemini", tier="tier_reasoning").model_name == (
         "gemini-3.5-flash-lite"
     )
+
+
+def test_all_active_intent_types_are_wired_in_graph() -> None:
+    """Every active IntentType enum must be referenced and routable in oda-agent graph.py."""
+    planned_v03_intents = {IntentType.ANOMALY_DIAGNOSIS}
+    graph_src = (
+        PACKAGES_DIR / "oda-agent" / "src" / "oda_agent" / "graph.py"
+    ).read_text(encoding="utf-8")
+    for intent in IntentType:
+        if intent in planned_v03_intents:
+            continue
+        assert f"IntentType.{intent.name}" in graph_src, (
+            f"UNWIRED_INTENT: IntentType.{intent.name} is declared in oda-core "
+            "but never routed in oda-agent/graph.py."
+        )

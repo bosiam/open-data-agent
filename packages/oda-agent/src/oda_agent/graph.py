@@ -8,12 +8,16 @@ Strict architectural invariants:
 
 from __future__ import annotations
 
+import operator
 import re
+import time
 import uuid
-from datetime import date, timedelta
-from typing import Any, TypedDict
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
+from typing import Annotated, Any, TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from oda_core.models import (
@@ -67,6 +71,23 @@ _EXPLICIT_DIALECT_RE = re.compile(
 )
 _INLINE_CHART_RE = re.compile(r"(柱状图|折线图|饼图|趋势图|画个图|图表|chart)", re.IGNORECASE)
 _BI_DASHBOARD_RE = re.compile(r"(看板|dashboard|排行榜|大屏|\bBI\b)", re.IGNORECASE)
+_CHITCHAT_RE = re.compile(
+    r"^(?:你好|您好|hi|hello|hey|早上好|下午好|晚上好|你是谁|介绍一下你自己|"
+    r"你能做什么|能做什么|你能干嘛|怎么用|使用说明|帮助|help|谢谢|多谢|thanks)[\s!！?？。.]*$",
+    re.IGNORECASE,
+)
+_META_QA_RE = re.compile(
+    r"(有哪些(?:指标|表|数据表|数据源|任务|作业|离线任务|实时任务|定时任务|看板|字段|列)"
+    r"|列出.*(?:指标|表|数据源|任务|看板)"
+    r"|查看.*(?:指标|表结构|字段|数据源|血缘)"
+    r"|什么口径|口径(?:是什么|怎么定|定义)|怎么定义的"
+    r"|(?:上游|下游).*(?:表|血缘|看板|是什么)|血缘关系)",
+    re.IGNORECASE,
+)
+_META_QA_EXCLUDE_RE = re.compile(
+    r"(新建|创建|注册|生成|画一个|画个|做个|做一张|写一段|写个|同步到|接入到|建一个|建表|上线|发布)",
+    re.IGNORECASE,
+)
 _AMBIGUOUS_COHORT_RE = re.compile(r"(?:复购|留存|转化|churn|retention).*(?:率|rate)", re.IGNORECASE)
 _UNREGISTERED_RATE_RE = re.compile(r"(?:率|rate|ratio)", re.IGNORECASE)
 _STAGE_APPROVER_MAP = {
@@ -96,6 +117,7 @@ class AgentState(TypedDict, total=False):
     recalled_lineage: list[dict[str, Any]]
     recalled_jobs: list[dict[str, Any]]
     recalled_dashboards: list[dict[str, Any]]
+    recalled_data_sources: list[dict[str, Any]]
     draft_metric_path: str
     draft_sql: str
     draft_ddl: str
@@ -120,6 +142,7 @@ class AgentState(TypedDict, total=False):
     committed_stages: list[str]
     matched_existing_job: dict[str, Any]
     ingestion_payload: dict[str, Any]
+    execution_trace: Annotated[list[dict[str, Any]], operator.add]
 
 
 class OpenDataAgentGraph:
@@ -230,10 +253,27 @@ class OpenDataAgentGraph:
                 r"^```(?:sql)?\s*|\s*```$", "", str(resp.content).strip(), flags=re.IGNORECASE
             ).strip()
             if text.upper().startswith(("SELECT", "WITH")):
-                self._trace(state, "llm_sql_gen", {"sql": text, "is_retry": bool(error_feedback)})
+                self._trace(
+                    state,
+                    "llm_sql_gen",
+                    {
+                        "outcome": "ok",
+                        "summary": f"retry={bool(error_feedback)} len={len(text)}",
+                        "sql": text,
+                        "is_retry": bool(error_feedback),
+                    },
+                )
                 return text
         except Exception as exc:
-            self._trace(state, "llm_sql_gen_error", {"error": str(exc)})
+            self._trace(
+                state,
+                "llm_sql_gen_error",
+                {
+                    "outcome": "error",
+                    "summary": f"fallback_to_compiler: {str(exc)[:120]}",
+                    "error": str(exc),
+                },
+            )
         return None
 
     def _rewrite_followup_with_llm(
@@ -285,30 +325,175 @@ class OpenDataAgentGraph:
                 payload=payload,
             )
 
+    def build_invoke_config(
+        self, thread_id: str, trace_id: str, session_id: str, user_id: str
+    ) -> dict[str, Any]:
+        """Build LangGraph invoke config with optional external Langfuse/OTel callbacks."""
+        callbacks: list[Any] = []
+        if self.tracing_adapter is not None and hasattr(self.tracing_adapter, "get_callbacks"):
+            callbacks = self.tracing_adapter.get_callbacks(trace_id, session_id, user_id)
+        cfg: dict[str, Any] = {
+            "configurable": {"thread_id": thread_id},
+            "metadata": {
+                "trace_id": trace_id,
+                "langfuse_session_id": session_id,
+                "langfuse_user_id": user_id,
+            },
+        }
+        if callbacks:
+            cfg["callbacks"] = callbacks
+        return cfg
+
+    @staticmethod
+    def _summarize_node_step(node: str, state: AgentState, result: dict[str, Any]) -> str:
+        if result.get("blocked_reason"):
+            return f"BLOCKED: {str(result['blocked_reason'])[:72]}"
+        dialect = state.get("target_dialect", "sqlite")
+        qres = result.get("query_result", {})
+        formatters: dict[str, Callable[[], str]] = {
+            "intake": lambda: (
+                f"intent={result.get('intent')} sql_only={result.get('sql_only')} "
+                f"inline_chart={result.get('inline_chart')}"
+            ),
+            "query_enhance": lambda: f"canonical={str(result.get('canonical_query', ''))[:48]}",
+            "context_match": lambda: (
+                f"metrics={len(result.get('recalled_metrics', []))} "
+                f"tables={len(result.get('recalled_tables', []))} "
+                f"lineage={len(result.get('recalled_lineage', []))}"
+            ),
+            "complexity_check": lambda: (
+                f"path={result.get('sop_path')} dialect={result.get('target_dialect')} "
+                f"stage={result.get('current_stage') or 'none'}"
+            ),
+            "compile_or_draft": lambda: (
+                f"ddl={bool(result.get('draft_ddl'))} "
+                f"sql={bool(result.get('draft_sql'))} bi={bool(result.get('bi_draft'))}"
+            ),
+            "guardrails": lambda: f"PASS dialect={dialect}",
+            "deliver_chitchat": lambda: "chitchat direct reply (0 DB calls)",
+            "deliver_meta_qa": lambda: (
+                f"meta_qa metrics={len(state.get('recalled_metrics', []))} "
+                f"tables={len(state.get('recalled_tables', []))} "
+                f"sources={len(state.get('recalled_data_sources', []))}"
+            ),
+            "deliver_sql_only": lambda: f"delivered {dialect} SQL (0 DB calls)",
+            "execute_and_deliver": lambda: (
+                f"rows={qres.get('row_count', 0)} ok={qres.get('ok')} "
+                f"deliv={result.get('deliverable_status')}"
+            ),
+            "release_gate": lambda: (
+                f"bundle={result.get('bundle_id')} status={result.get('status')}"
+            ),
+            "atomic_commit": lambda: (
+                f"committed={result.get('committed_stages', [])} status={result.get('status')}"
+            ),
+        }
+        fn = formatters.get(node)
+        return fn() if fn is not None else str(result.get("status", "ok"))
+
+    def _wrap_node(
+        self, node_name: str, fn: Callable[[AgentState], dict[str, Any]]
+    ) -> Any:
+        """Uniform full-path tracer wrapping every graph node (zero missed spans)."""
+
+        def wrapped(state: AgentState) -> dict[str, Any]:
+            t0 = time.perf_counter()
+            ts = datetime.now(UTC).isoformat()
+            trace_id = state.get("trace_id", "trace_default")
+            session_id = state.get("session_id", "sess_default")
+            try:
+                result = fn(state)
+            except GraphInterrupt:
+                latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+                self._trace(
+                    state,
+                    node_name,
+                    {
+                        "timestamp": ts,
+                        "node": node_name,
+                        "outcome": "interrupted",
+                        "latency_ms": latency_ms,
+                        "stage": state.get("current_stage", ""),
+                        "summary": f"PAUSED at {node_name} (awaiting human input)",
+                    },
+                )
+                raise
+            except Exception as exc:
+                latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+                self._trace(
+                    state,
+                    node_name,
+                    {
+                        "timestamp": ts,
+                        "node": node_name,
+                        "outcome": "error",
+                        "latency_ms": latency_ms,
+                        "summary": f"ERROR: {exc}",
+                    },
+                )
+                raise
+
+            latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+            trace_id = result.get("trace_id") or trace_id
+            outcome = (
+                "blocked"
+                if result.get("blocked_reason")
+                else ("error" if result.get("status") == "failed" else "ok")
+            )
+            span: dict[str, Any] = {
+                "timestamp": ts,
+                "trace_id": trace_id,
+                "session_id": session_id,
+                "node": node_name,
+                "outcome": outcome,
+                "latency_ms": latency_ms,
+                "sop_path": result.get("sop_path") or state.get("sop_path", ""),
+                "stage": result.get("current_stage", state.get("current_stage", "")),
+                "summary": self._summarize_node_step(node_name, state, result),
+            }
+            if self.tracing_adapter is not None:
+                self.tracing_adapter.record_step(trace_id, session_id, node_name, span)
+            out = dict(result)
+            out["execution_trace"] = [span]
+            return out
+
+        return wrapped
+
     # --- Graph Topology ---
 
     def _build_graph(self) -> Any:
         builder = StateGraph(AgentState)
-        builder.add_node("intake", self._node_intake)
-        builder.add_node("query_enhance", self._node_query_enhance)
-        builder.add_node("clarify", self._node_clarify)
-        builder.add_node("context_match", self._node_context_match)
-        builder.add_node("complexity_check", self._node_complexity_check)
-        builder.add_node("compile_or_draft", self._node_compile_or_draft)
-        builder.add_node("guardrails", self._node_guardrails)
-        builder.add_node("deliver_sql_only", self._node_deliver_sql_only)
-        builder.add_node("execute_and_deliver", self._node_execute_and_deliver)
-        builder.add_node("release_gate", self._node_release_gate)
-        builder.add_node("atomic_commit", self._node_atomic_commit)
-        builder.add_node("blocked_refusal", self._node_blocked_refusal)
-        builder.add_node("archive_memory", self._node_archive_memory)
+        nodes = [
+            ("intake", self._node_intake),
+            ("deliver_chitchat", self._node_deliver_chitchat),
+            ("query_enhance", self._node_query_enhance),
+            ("clarify", self._node_clarify),
+            ("context_match", self._node_context_match),
+            ("deliver_meta_qa", self._node_deliver_meta_qa),
+            ("complexity_check", self._node_complexity_check),
+            ("compile_or_draft", self._node_compile_or_draft),
+            ("guardrails", self._node_guardrails),
+            ("deliver_sql_only", self._node_deliver_sql_only),
+            ("execute_and_deliver", self._node_execute_and_deliver),
+            ("release_gate", self._node_release_gate),
+            ("atomic_commit", self._node_atomic_commit),
+            ("blocked_refusal", self._node_blocked_refusal),
+            ("archive_memory", self._node_archive_memory),
+        ]
+        for node_name, node_fn in nodes:
+            builder.add_node(node_name, self._wrap_node(node_name, node_fn))
 
         builder.add_edge(START, "intake")
         builder.add_conditional_edges(
             "intake",
             self._route_after_intake,
-            {"blocked": "blocked_refusal", "continue": "query_enhance"},
+            {
+                "blocked": "blocked_refusal",
+                "chitchat": "deliver_chitchat",
+                "continue": "query_enhance",
+            },
         )
+        builder.add_edge("deliver_chitchat", "archive_memory")
         builder.add_conditional_edges(
             "query_enhance",
             self._route_after_enhance,
@@ -318,8 +503,13 @@ class OpenDataAgentGraph:
         builder.add_conditional_edges(
             "context_match",
             self._route_after_match,
-            {"blocked": "blocked_refusal", "check": "complexity_check"},
+            {
+                "blocked": "blocked_refusal",
+                "meta_qa": "deliver_meta_qa",
+                "check": "complexity_check",
+            },
         )
+        builder.add_edge("deliver_meta_qa", "archive_memory")
         builder.add_conditional_edges(
             "complexity_check",
             self._route_after_complexity,
@@ -386,7 +576,6 @@ class OpenDataAgentGraph:
             }
 
         if "跳过审批" in query and role != UserRole.ADMIN.value:
-            self._trace(state, "intake", {"blocked": "GROUP_E_HIDDEN"})
             return {
                 "trace_id": trace_id,
                 "task_id": task_id,
@@ -407,16 +596,6 @@ class OpenDataAgentGraph:
             if self.skill_registry
             else []
         )
-        self._trace(
-            state,
-            "intake",
-            {
-                "intent": intent,
-                "sql_only": sql_only,
-                "inline_chart": inline_chart,
-                "matched_skills": matched_skills,
-            },
-        )
         return {
             "trace_id": trace_id,
             "task_id": task_id,
@@ -430,8 +609,26 @@ class OpenDataAgentGraph:
             "revision_count": state.get("revision_count", 0),
         }
 
-    @staticmethod
-    def _classify_intent(query: str) -> tuple[str, bool, str]:
+    def _classify_intent_with_llm(self, query: str) -> str | None:
+        model = self._get_model("tier_fast")
+        if model is None:
+            return None
+        prompt = self.prompts.render("intent_classify", raw_query=query)
+        try:
+            resp = model.invoke([HumanMessage(content=prompt)])
+            label = str(resp.content).strip().lower().split()[0].strip("`.,:;!\"'")
+            valid = {it.value for it in IntentType}
+            if label in valid:
+                return label
+        except Exception:
+            return None
+        return None
+
+    def _classify_intent(self, query: str) -> tuple[str, bool, str]:
+        if _CHITCHAT_RE.search(query.strip()):
+            return IntentType.CHITCHAT.value, False, "bar"
+        if _META_QA_RE.search(query) and not _META_QA_EXCLUDE_RE.search(query):
+            return IntentType.META_QA.value, False, "bar"
         if _BI_DASHBOARD_RE.search(query):
             return IntentType.BI_DASHBOARD.value, False, "bar"
         if _INLINE_CHART_RE.search(query):
@@ -447,10 +644,33 @@ class OpenDataAgentGraph:
             kw in query.lower() for kw in ("定时任务", "上游依赖", "etl", "离线任务", "实时任务")
         ) or (_EXPLICIT_DIALECT_RE.search(query) and ("任务" in query or "作业" in query)):
             return IntentType.ETL_OR_STREAM.value, False, "bar"
+        llm_intent = self._classify_intent_with_llm(query)
+        if llm_intent and llm_intent != IntentType.ANOMALY_DIAGNOSIS.value:
+            return llm_intent, False, "bar"
         return IntentType.DATA_QUERY.value, False, "bar"
 
     def _route_after_intake(self, state: AgentState) -> str:
-        return "blocked" if state.get("blocked_reason") else "continue"
+        if state.get("blocked_reason"):
+            return "blocked"
+        if state.get("intent") == IntentType.CHITCHAT.value:
+            return "chitchat"
+        return "continue"
+
+    def _node_deliver_chitchat(self, state: AgentState) -> dict[str, Any]:
+        """Handle greetings and capability questions directly without warehouse or catalog calls."""
+        answer = (
+            "你好，我是 **Open Data Agent**（企业级数据智能体）。我可以帮你：\n"
+            "- **元数据盘点**：例如「看一下现在有哪些指标」「有哪些表和数据源」「在跑任务有哪些」\n"
+            "- **取数与内联图表**：例如「查一下昨天 DAU」「按渠道画一个柱状图」\n"
+            "- **只生成多方言 SQL**：例如「帮我写一段 Spark SQL 统计近7天销售额，不用执行」\n"
+            "- **数据开发与审批交付**：新建指标/加工表/数据接入（MySQL → ClickHouse）/BI 看板"
+        )
+        return {
+            "sop_path": "CHITCHAT",
+            "deliverable_status": "chitchat",
+            "status": "completed",
+            "final_answer": answer,
+        }
 
     def _node_query_enhance(self, state: AgentState) -> dict[str, Any]:
         raw = state["raw_query"]
@@ -475,7 +695,6 @@ class OpenDataAgentGraph:
         canonical = canonical.replace("昨天", yesterday).replace(
             "最近 7 天", f"{seven_days_ago} 至 {yesterday}"
         )
-        self._trace(state, "query_enhance", {"canonical_query": canonical})
         return {"canonical_query": canonical}
 
     def _route_after_enhance(self, state: AgentState) -> str:
@@ -503,7 +722,6 @@ class OpenDataAgentGraph:
         )
         details = str(clarification)
         merged = f"{state['canonical_query']}（已澄清：{details}）"
-        self._trace(state, "clarify", {"clarified_details": details})
         return {"clarified_details": details, "canonical_query": merged}
 
     def _node_context_match(self, state: AgentState) -> dict[str, Any]:
@@ -522,7 +740,6 @@ class OpenDataAgentGraph:
                         "BLACKLIST_CONTEXT_BLOCK",
                         f"Blocked access to blacklisted table pattern {rule.target_pattern}",
                     )
-                    self._trace(state, "context_match", {"blocked": rule.target_pattern})
                     return {
                         "recalled_metrics": [],
                         "recalled_tables": [],
@@ -543,23 +760,98 @@ class OpenDataAgentGraph:
         metrics = [m.model_dump(mode="json") for m in resp.metrics]
         tables = [t.model_dump(mode="json") for t in resp.tables]
         lineage = [e.model_dump(mode="json") for e in resp.lineage]
+        data_sources = [ds.model_dump(mode="json") for ds in resp.data_sources]
         domain = metrics[0]["domain"] if metrics else (tables[0]["domain"] if tables else "default")
-        self._trace(
-            state,
-            "context_match",
-            {"metrics": len(metrics), "tables": len(tables), "lineage": len(lineage)},
-        )
         return {
             "recalled_metrics": metrics,
             "recalled_tables": tables,
             "recalled_lineage": lineage,
             "recalled_jobs": resp.existing_jobs,
             "recalled_dashboards": resp.existing_dashboards,
+            "recalled_data_sources": data_sources,
             "domain": domain,
         }
 
     def _route_after_match(self, state: AgentState) -> str:
-        return "blocked" if state.get("blocked_reason") else "check"
+        if state.get("blocked_reason"):
+            return "blocked"
+        if state.get("intent") == IntentType.META_QA.value:
+            return "meta_qa"
+        return "check"
+
+    def _node_deliver_meta_qa(self, state: AgentState) -> dict[str, Any]:
+        """Answer metadata discovery / definition / lineage questions without warehouse SQL."""
+        q = state.get("canonical_query", state.get("raw_query", ""))
+        metrics = state.get("recalled_metrics", [])
+        tables = state.get("recalled_tables", [])
+        sources = state.get("recalled_data_sources", [])
+        jobs = state.get("recalled_jobs", [])
+        lineage = state.get("recalled_lineage", [])
+
+        ask_metrics = any(kw in q for kw in ("指标", "口径", "定义"))
+        ask_tables = any(kw in q for kw in ("表", "字段", "列", "结构"))
+        ask_sources = "数据源" in q
+        ask_jobs = any(kw in q for kw in ("任务", "作业", "血缘", "上游", "下游", "看板"))
+        show_all = not (ask_metrics or ask_tables or ask_sources or ask_jobs)
+
+        sections: list[str] = []
+        if (ask_metrics or show_all) and metrics:
+            lines = ["**已注册指标：**"]
+            for m in metrics:
+                aliases = "、".join(m.get("aliases", []))
+                alias_str = f"（别名：{aliases}）" if aliases else ""
+                expr = m.get("expression_sql") or m.get("definition", "")
+                bound = ", ".join(m.get("bound_tables", []))
+                lines.append(
+                    f"- `{m.get('metric_id')}` **{m.get('name')}**{alias_str} | "
+                    f"域：`{m.get('domain', 'default')}` | 口径：`{expr}` | 绑定表：`{bound}`"
+                )
+            sections.append("\n".join(lines))
+
+        if (ask_tables or show_all) and tables:
+            lines = ["**可访问数据表（已过滤黑名单表与敏感列）：**"]
+            for t in tables:
+                cols = ", ".join(c.get("name", "") for c in t.get("columns", []))
+                desc = t.get("business_desc") or str(t.get("urn", "")).split(".")[-1]
+                lines.append(
+                    f"- `{t.get('urn')}`（{t.get('engine_dialect')}，{desc}） | 字段：`{cols}`"
+                )
+            sections.append("\n".join(lines))
+
+        if (ask_sources or show_all) and sources:
+            lines = ["**已配置数据源：**"]
+            for ds in sources:
+                lines.append(
+                    f"- `{ds.get('source_id')}` | 方言：`{ds.get('engine_dialect')}` | "
+                    f"角色：`{ds.get('source_role')}` | "
+                    f"允许直查：`{ds.get('allow_direct_query', True)}`"
+                )
+            sections.append("\n".join(lines))
+
+        if (ask_jobs or show_all) and (jobs or lineage):
+            lines = ["**在跑任务与血缘关系：**"]
+            for j in jobs:
+                lines.append(
+                    f"- 任务 `{j.get('job_id')}` {j.get('job_name', '')}"
+                    f"（{j.get('job_type')}，状态：{j.get('status')}，"
+                    f"调度：`{j.get('schedule_cron')}`）: "
+                    f"{j.get('source_urns')} -> {j.get('target_urns')}"
+                )
+            for e in lineage:
+                if not e.get("job_id"):
+                    lines.append(
+                        f"- 血缘（{e.get('edge_type')}）: "
+                        f"`{e.get('upstream_urn')}` -> `{e.get('downstream_urn')}`"
+                    )
+            sections.append("\n".join(lines))
+
+        answer = "\n\n".join(sections) if sections else "当前数据目录中暂无匹配的公开元数据资产。"
+        return {
+            "sop_path": "META_QA",
+            "deliverable_status": "meta_qa",
+            "status": "completed",
+            "final_answer": answer,
+        }
 
     def _node_complexity_check(self, state: AgentState) -> dict[str, Any]:
         q = state["canonical_query"]
@@ -665,7 +957,6 @@ class OpenDataAgentGraph:
         out = self._attach_staged_queue(
             {"sop_path": sop_path, "target_dialect": dialect}, state, sop_path, q
         )
-        self._trace(state, "complexity_check", {"sop_path": sop_path, "dialect": dialect})
         return out
 
     @staticmethod
@@ -958,14 +1249,12 @@ class OpenDataAgentGraph:
             self.runtime_store.record_audit(
                 state["session_id"], state["user_id"], "GUARDRAILS_BLOCKED", reason
             )
-            self._trace(state, "guardrails", {"pass": False, "violations": violations})
             return {
                 "sop_path": SopPath.BLOCKED.value,
                 "status": "rejected",
                 "blocked_reason": reason,
             }
 
-        self._trace(state, "guardrails", {"pass": True})
         return {"draft_sql": normalized_sql}
 
     def _route_after_guardrails(self, state: AgentState) -> str:
@@ -984,7 +1273,6 @@ class OpenDataAgentGraph:
         sql = state.get("draft_sql", "")
         dialect = state.get("target_dialect", "sqlite")
         combined = f"{ddl};\n\n{sql}" if ddl else sql
-        self._trace(state, "deliver_sql_only", {"dialect": dialect, "executed": False})
         return {
             "deliverable_status": "sql_only",
             "status": "completed",
@@ -1045,7 +1333,6 @@ class OpenDataAgentGraph:
         if guidance:
             answer += f" {guidance}"
 
-        self._trace(state, "execute_and_deliver", {"row_count": res.row_count, "ok": res.ok})
         return {
             "draft_sql": sql,
             "query_result": res.model_dump(mode="json"),
@@ -1078,11 +1365,6 @@ class OpenDataAgentGraph:
             },
         )
         self.hub_client.submit_release_bundle(bundle)
-        self._trace(
-            state,
-            "release_gate",
-            {"bundle_id": bundle_id, "stage": stage, "approver_domain": approver_domain},
-        )
 
         decision_payload = interrupt(
             {
@@ -1179,11 +1461,6 @@ class OpenDataAgentGraph:
             if remaining:
                 next_stage = remaining.pop(0)
 
-        self._trace(
-            state,
-            "atomic_commit",
-            {"bundle_id": state.get("bundle_id"), "committed_stage": stage},
-        )
         return {
             "bi_draft": bi_draft,
             "committed_stages": committed_stages,

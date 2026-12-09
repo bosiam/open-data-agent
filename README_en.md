@@ -43,7 +43,7 @@ cd open-data-agent
 cp .env.example .env
 # Fill in GEMINI_API_KEY (default: gemini-3.5-flash-lite), OPENAI_API_KEY, DASHSCOPE_API_KEY, or OLLAMA_BASE_URL
 
-# 1. Run deterministic L1/L2/L3 test suite (60 tests, 0 LLM tokens)
+# 1. Run deterministic L1/L2/L3 test suite (70 tests, including 8 full-path trajectory checks)
 uv sync --dev
 uv run pytest -v
 
@@ -53,13 +53,18 @@ uv run python tests/evals/run_quant_eval.py --write-report docs/engineering/eval
 # 3. Launch stdio MCP Server for AI CLI tools (Claude Code / Codex / Cursor)
 uv run python scripts/oda_mcp_server.py
 
-# 4. Start interactive CLI chat (auto-seeds local demo_warehouse.db)
+# 4. Start interactive CLI chat (prints per-turn [Trace <id>] path & latency; supports --proxy or .env HTTP_PROXY)
 uv run python scripts/oda_cli.py chat --provider gemini
+# In-chat commands: /trace [trace_id] (human-readable timeline) | /releases | /approve | /reject | /quit
 
-# 5. Or launch FastAPI Gateway + Swagger UI (http://127.0.0.1:8000/docs)
+# 5. Query human-readable execution trace timelines offline
+uv run python scripts/oda_cli.py trace --last 30
+uv run python scripts/oda_cli.py trace --trace-id <trace_id>
+
+# 6. Or launch FastAPI Gateway + Swagger UI (http://127.0.0.1:8000/docs, includes GET /api/admin/traces)
 uv run --with uvicorn python scripts/oda_cli.py serve --provider gemini
 
-# 6. Run L4 live Gemini evaluation suite (8 open-ended/i18n/multi-turn/security cases)
+# 7. Run L4 live Gemini evaluation suite (8 open-ended/i18n/multi-turn/security cases)
 uv run python tests/evals/run_live_eval.py
 ```
 
@@ -67,9 +72,9 @@ uv run python tests/evals/run_live_eval.py
 
 | Test Layer | Scope | Result |
 |---|---|---|
-| **L1 Unit** | Fernet encryption & masking, No-Delete SQL AST, Blacklist, MySQL→CK DDL, per-tier model routing, prompt templates & anti-hardcoding AST gate | ✅ **12/12 PASSED** (0 tokens) |
+| **L1 Unit** | Fernet encryption & masking, No-Delete SQL AST, Blacklist, MySQL→CK DDL, per-tier model routing, prompt templates, `IntentType` route coverage & anti-hardcoding AST gate | ✅ **13/13 PASSED** (0 tokens) |
 | **L2 SPI Contract** | `YamlFileHubRepository` dual-table isolation & `drift_warning`, No-Delete, SoD, `HybridRrfRetriever` (Vector+BM25 RRF), `SkillRegistryPort`, `OdaMcpServer` | ✅ **12/12 PASSED** (0 tokens) |
-| **L3 Graph & API** | All **12 Golden Cases (`GC-01`–`GC-12`)** + MySQL→CK ingestion + Spark/Flink/Hive `sql_only` + staged domain-owner loop + inline ECharts + prompt closure + FastAPI Gateway | ✅ **36/36 PASSED** (0 tokens) |
+| **L3 Graph & API** | All **12 Golden Cases (`GC-01`–`GC-12`)** + 8 full-path trajectory tests (`META_QA` / `CHITCHAT` / staged loop / short-circuits) + MySQL→CK + Spark/Flink/Hive `sql_only` + inline ECharts + FastAPI `/api/admin/traces` | ✅ **45/45 PASSED** (0 tokens) |
 | **Quantitative Eval** | `Context Recall@K` (100%, 0 leaks), SQL/Route Accuracy (100%), Guardrail Recall (100%), Skill Routing (100%) + Badcase Log ([eval-report.md](docs/engineering/eval-report.md)) | ✅ **15/15 PASSED** (0 tokens) |
 | **L4 Live LLM Eval** | Live **`gemini-3.5-flash-lite`**: open-ended CN/EN queries, metric-filtered details, multi-turn follow-up, guardrails, SoD | ✅ **8/8 PASSED** |
 

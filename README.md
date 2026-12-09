@@ -43,7 +43,7 @@ cd open-data-agent
 cp .env.example .env
 # 填入 GEMINI_API_KEY（默认 gemini-3.5-flash-lite）/ OPENAI_API_KEY / DASHSCOPE_API_KEY 或本地 OLLAMA_BASE_URL
 
-# 1. 运行 L1/L2/L3 零 Token 确定性测试套件（共 60 项）
+# 1. 运行 L1/L2/L3 零 Token 确定性测试套件（共 70 项，含 8 条全路径执行轨迹校验）
 uv sync --dev
 uv run pytest -v
 
@@ -53,13 +53,18 @@ uv run python tests/evals/run_quant_eval.py --write-report docs/engineering/eval
 # 3. 启动轻量 stdio MCP Server（供 Claude Code / Codex / Cursor 等 AI CLI 直连数据池与 Skill）
 uv run python scripts/oda_mcp_server.py
 
-# 4. 启动交互式终端对话（自动生成本地 demo_warehouse.db）
+# 4. 启动交互式终端对话（自动打印每轮 [Trace <id>] 路径与耗时；支持 --proxy 或在 .env 配置 HTTP_PROXY）
 uv run python scripts/oda_cli.py chat --provider gemini
+# 交互模式内置指令：/trace [trace_id]（查看可读时间线）| /releases | /approve | /reject | /quit
 
-# 5. 或启动 FastAPI 网关与 Swagger UI（http://127.0.0.1:8000/docs）
+# 5. 离线查询全路径执行轨迹时间线（人类可读格式）
+uv run python scripts/oda_cli.py trace --last 30
+uv run python scripts/oda_cli.py trace --trace-id <trace_id>
+
+# 6. 或启动 FastAPI 网关与 Swagger UI（http://127.0.0.1:8000/docs，含 GET /api/admin/traces）
 uv run --with uvicorn python scripts/oda_cli.py serve --provider gemini
 
-# 6. 运行 L4 真实 Gemini 开放式评测集（中英文口语、多轮追问、明细含指标、安全与审批）
+# 7. 运行 L4 真实 Gemini 开放式评测集（中英文口语、多轮追问、明细含指标、安全与审批）
 uv run python tests/evals/run_live_eval.py
 ```
 
@@ -67,9 +72,9 @@ uv run python tests/evals/run_live_eval.py
 
 | 测试层级 | 覆盖范围 | 验证结果 |
 |---|---|---|
-| **L1 单元测试** | Fernet 加密脱敏、No-Delete SQL AST、黑名单、MySQL→ClickHouse DDL 映射、多档模型路由、Prompt 模板与反硬编码 AST 门禁 | ✅ **12/12 PASSED**（0 Token） |
+| **L1 单元测试** | Fernet 加密脱敏、No-Delete SQL AST、黑名单、MySQL→ClickHouse DDL 映射、多档模型路由、Prompt 模板、`IntentType` 路由覆盖与反硬编码 AST 门禁 | ✅ **13/13 PASSED**（0 Token） |
 | **L2 SPI 契约** | `YamlFileHubRepository` 双表防覆盖、`drift_warning`、禁删、SoD、`HybridRrfRetriever`（向量+BM25 RRF）、`SkillRegistryPort`、`OdaMcpServer` | ✅ **12/12 PASSED**（0 Token） |
-| **L3 图与网关集成** | 全部 **12 个黄金验收用例（`GC-01`–`GC-12`）** + MySQL→CK 接入 + Spark/Flink/Hive `sql_only` + 分阶段域审批 Loop + 免 BI 内嵌图表 + Prompt 注入闭环 + FastAPI 网关 | ✅ **36/36 PASSED**（0 Token） |
+| **L3 图与网关集成** | 全部 **12 个黄金验收用例（`GC-01`–`GC-12`）** + 8 条全路径轨迹验证（含 `META_QA` / `CHITCHAT` / 分阶段审批 / 短路拦截）+ MySQL→CK 接入 + Spark/Flink/Hive `sql_only` + 免 BI 内嵌图表 + FastAPI `/api/admin/traces` | ✅ **45/45 PASSED**（0 Token） |
 | **量化评测集（Eval）** | `Context Recall@K` (100%, 0 泄漏)、SQL/路由准确率 (100%)、护栏拦截率 (100%)、Skill 路由准确率 (100%) + Badcase 归因（[eval-report.md](docs/engineering/eval-report.md)） | ✅ **15/15 PASSED**（0 Token） |
 | **L4 真实模型评测** | 真实 **`gemini-3.5-flash-lite`**：中英文口语查数、明细含指标过滤、开放式多轮追问、安全与 SoD 审批 | ✅ **8/8 PASSED** |
 

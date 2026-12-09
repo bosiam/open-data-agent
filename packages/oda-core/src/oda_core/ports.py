@@ -168,3 +168,23 @@ class VectorIndexPort(Protocol):
         top_k: int = 5,
         allowed_ids: set[str] | None = None,
     ) -> list[tuple[str, float]]: ...
+
+
+@runtime_checkable
+class TracingPort(Protocol):
+    """Unified tracing SPI: lightweight node spans + optional Langfuse/OTel CallbackHandlers."""
+
+    def record_step(
+        self,
+        trace_id: str,
+        session_id: str,
+        node: str,
+        payload: dict[str, Any],
+    ) -> None: ...
+
+    def get_callbacks(
+        self,
+        trace_id: str,
+        session_id: str,
+        user_id: str,
+    ) -> list[Any]: ...

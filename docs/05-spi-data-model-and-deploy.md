@@ -40,10 +40,45 @@
 
 ![Task 生命周期状态机](assets/task-state-machine.svg)
 
-- **全链路每步追踪与 Langfuse 无缝对接（`TracingPort`）**：
-  - **记录粒度**：依托 `langchain-core` 原生 `CallbackHandler` + OpenTelemetry（OTel），**自动记录 Agent 执行的每一步**——每个 LangGraph Node 的入参/耗时、每次 LLM 调用的 Prompt/Completion/Token/费用、每次上下文召回命中项、每次 Tool/Skill 调用入出参与报错栈，以及 `interrupt()` 挂起与 `Command(resume=...)` 恢复（通过同一 `session_id` / `trace_id` 串联，跨小时审批不断链）；
-  - **零侵入对接 Langfuse**：通过 `TracingPort` 注入 LangGraph `config={"callbacks": [...], "metadata": {"langfuse_session_id": session_id, "langfuse_user_id": user_id}}`——生产环境配置 `OTelLangfuseAdapter`（填入 Key/Host 即可接入 Langfuse / Arize Phoenix / Jaeger），MVP 本地开发默认走 `JsonlFileTracingAdapter` 零外部依赖落盘；
-  - **业务库与 Trace 库解耦 + 脱敏红线**：业务库仅存 `TASK.otel_trace_id` 跳转链接、`SKILL_CALL` 与 `AUDIT_LOG`（不存几十 KB 的 Prompt 原文防止 DB 膨胀）；所有 Trace 导出前强制经 **脱敏处理器（Redaction Processor）** 剔除 API Key、数据库凭证与 L3/L4 明文结果。
+- **两套可观测体系的职责边界（内嵌全路径轨迹 vs 外部 Langfuse）**：
+  - **1. 平台内嵌执行轨迹（`_wrap_node` → `execution_trace` + `oda_traces.jsonl`）**：覆盖全部 13 个图节点（零漏点），自动记录每次问答的**节点序列（`execution_path`）、单步耗时（`latency_ms`）、结果态（`ok` / `blocked` / `interrupted` / `error`）与人类可读摘要**，同步返回给 `ChatResponse`、CLI 与 0-Token CI 路径断言测试；**绝不存几十 KB 的 Prompt 原文**。
+  - **2. 外部 Langfuse 深度可观测（`TracingPort.get_callbacks()`）**：通过同一 `trace_id` + `session_id` 注入 LangGraph `config={"callbacks": [...], "metadata": {"langfuse_session_id": ..., "langfuse_user_id": ...}}`，专责记录**脱敏后的完整 Prompt / Completion 原文、Token 消耗与美元费用、嵌套 Span 树与在线打分**（未配 Key 时零开销返回 `[]`）。
+  - **脱敏红线**：所有 Trace 写入 `oda_traces.jsonl` 或导出至 Langfuse 前强制经 `redact_sensitive()` 剔除 API Key、数据库凭证与 L3/L4 明文。
+
+#### 人类可读日志查询方法
+
+1. **CLI 一键查询（推荐，输出对齐的 ASCII 时间线）**：
+   ```bash
+   # 查看最近 30 条执行 Span（含节点、状态、单步耗时与人类可读摘要）
+   uv run python scripts/oda_cli.py trace --last 30
+
+   # 按单次问答 trace_id 精确定位全路径（跨 interrupt/resume 不断链）
+   uv run python scripts/oda_cli.py trace --trace-id trace_xxxxxxxxxx
+
+   # 按会话 session_id 查看多轮完整执行轨迹
+   uv run python scripts/oda_cli.py trace --session-id cli_xxxxxxxx
+   ```
+   输出示例：
+   ```text
+   Trace: trace_path_a | Session: s_tr_1 | Steps: 8 | Total: 14.2 ms
+   -----------------------------------------------------------------
+    1. [OK   ] intake               (   0.3 ms) | intent=data_query sql_only=False inline_chart=False
+    2. [OK   ] query_enhance        (   0.4 ms) | canonical=查 2026-12-08 DAU
+    3. [OK   ] context_match        (   4.1 ms) | metrics=1 tables=1 lineage=0
+    4. [OK   ] complexity_check     (   0.6 ms) | path=PATH_A dialect=sqlite stage=none
+    5. [OK   ] compile_or_draft     (   0.8 ms) | ddl=False sql=True bi=False
+    6. [OK   ] guardrails           (   5.2 ms) | PASS dialect=sqlite
+    7. [OK   ] execute_and_deliver  (   1.9 ms) | rows=7 ok=True deliv=completed
+    8. [OK   ] archive_memory       (   0.9 ms) | ok
+   ```
+2. **FastAPI 接口查询**：
+   - `POST /api/chat` 响应中直接返回 `trace_id`、`execution_path`（节点列表）与 `execution_trace`（每步详情）；
+   - `GET /api/admin/traces?trace_id=<id>&limit=50`（或 `session_id=<id>`）返回结构化 `entries` 及可直接展示的 `timeline` 文本。
+3. **命令行直接检索 `oda_traces.jsonl`（Linux / WSL）**：
+   ```bash
+   # 筛选所有被安全护栏拦截（BLOCK）或挂起（PAUSE）的步骤
+   jq -r 'select(.payload.outcome=="blocked" or .payload.outcome=="interrupted") | "\(.timestamp) [\(.payload.outcome)] \(.trace_id) \(.node): \(.payload.summary)"' oda_traces.jsonl
+   ```
 
 ---
 

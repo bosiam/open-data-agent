@@ -193,6 +193,7 @@ class ContextRecallResponse(BaseModel):
     lineage: list[LineageEdge] = Field(default_factory=list)
     existing_jobs: list[dict[str, Any]] = Field(default_factory=list)
     existing_dashboards: list[dict[str, Any]] = Field(default_factory=list)
+    data_sources: list[DataSource] = Field(default_factory=list)
     blocked_patterns: list[str] = Field(default_factory=list)
 
 

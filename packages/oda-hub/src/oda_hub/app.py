@@ -56,6 +56,7 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     session_id: str
     thread_id: str
+    trace_id: str = ""
     status: str
     sop_path: str = ""
     sql: str = ""
@@ -65,6 +66,8 @@ class ChatResponse(BaseModel):
     interrupt: dict[str, Any] | None = None
     bi_draft: dict[str, Any] = Field(default_factory=dict)
     chart_spec: dict[str, Any] = Field(default_factory=dict)
+    execution_path: list[str] = Field(default_factory=list)
+    execution_trace: list[dict[str, Any]] = Field(default_factory=list)
     llm_mode: str = "deterministic"
 
 
@@ -155,7 +158,13 @@ def create_app(runtime: GatewayRuntime | None = None) -> FastAPI:
     @app.post("/api/chat", response_model=ChatResponse)
     def chat(req: ChatRequest) -> ChatResponse:
         thread_id = req.thread_id or f"thread_{uuid.uuid4().hex[:8]}"
-        cfg = {"configurable": {"thread_id": thread_id}}
+        trace_id = f"trace_{uuid.uuid4().hex[:10]}"
+        cfg = runtime.agent.build_invoke_config(
+            thread_id=thread_id,
+            trace_id=trace_id,
+            session_id=req.session_id,
+            user_id=req.user_id,
+        )
 
         if req.resume_clarify is not None:
             out = runtime.agent.graph.invoke(Command(resume=req.resume_clarify), config=cfg)
@@ -164,6 +173,7 @@ def create_app(runtime: GatewayRuntime | None = None) -> FastAPI:
                 {
                     "session_id": req.session_id,
                     "thread_id": thread_id,
+                    "trace_id": trace_id,
                     "user_id": req.user_id,
                     "user_role": req.user_role.value,
                     "sql_only": req.sql_only,
@@ -173,15 +183,22 @@ def create_app(runtime: GatewayRuntime | None = None) -> FastAPI:
                 config=cfg,
             )
 
+        trace_steps = out.get("execution_trace", [])
+        exec_path = [s["node"] for s in trace_steps if "node" in s]
+        actual_trace_id = out.get("trace_id", trace_id)
+
         if "__interrupt__" in out and out["__interrupt__"]:
             payload = out["__interrupt__"][0].value
             return ChatResponse(
                 session_id=req.session_id,
                 thread_id=thread_id,
+                trace_id=actual_trace_id,
                 status="awaiting_input",
                 sop_path=out.get("sop_path", ""),
                 interrupt=payload,
                 answer=f"流程已挂起等待处理：{payload}",
+                execution_path=exec_path,
+                execution_trace=trace_steps,
                 llm_mode=runtime.llm_mode,
             )
 
@@ -189,6 +206,7 @@ def create_app(runtime: GatewayRuntime | None = None) -> FastAPI:
         return ChatResponse(
             session_id=req.session_id,
             thread_id=thread_id,
+            trace_id=actual_trace_id,
             status=out.get("status", "completed"),
             sop_path=out.get("sop_path", ""),
             sql=out.get("draft_sql", ""),
@@ -197,8 +215,28 @@ def create_app(runtime: GatewayRuntime | None = None) -> FastAPI:
             answer=out.get("final_answer", ""),
             bi_draft=out.get("bi_draft", {}),
             chart_spec=out.get("chart_spec", {}),
+            execution_path=exec_path,
+            execution_trace=trace_steps,
             llm_mode=runtime.llm_mode,
         )
+
+    _register_admin_routes(app, runtime)
+    return app
+
+
+def _register_admin_routes(app: FastAPI, runtime: GatewayRuntime) -> None:
+    @app.get("/api/admin/traces")
+    def query_traces(
+        trace_id: str | None = None,
+        session_id: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        tracer = runtime.agent.tracing_adapter
+        if tracer is None or not hasattr(tracer, "query_traces"):
+            return {"count": 0, "entries": [], "timeline": "(tracing adapter disabled)"}
+        entries = tracer.query_traces(trace_id=trace_id, session_id=session_id, limit=limit)
+        timeline = JsonlFileTracingAdapter.format_trace_timeline(entries)
+        return {"count": len(entries), "entries": entries, "timeline": timeline}
 
     @app.get("/api/admin/releases")
     def list_releases() -> list[dict[str, Any]]:
@@ -215,7 +253,6 @@ def create_app(runtime: GatewayRuntime | None = None) -> FastAPI:
                 status_code=403, detail={"code": exc.code, "message": str(exc)}
             ) from exc
 
-        # Automatically resume the suspended LangGraph thread
         resumed = runtime.agent.graph.invoke(
             Command(
                 resume={
@@ -245,5 +282,3 @@ def create_app(runtime: GatewayRuntime | None = None) -> FastAPI:
             "answer": answer,
             "interrupt": interrupt_payload,
         }
-
-    return app

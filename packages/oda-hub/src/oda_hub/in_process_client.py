@@ -48,6 +48,8 @@ class InProcessHubClient:
     def recall_context(self, request: ContextRecallRequest) -> ContextRecallResponse:
         if request.intent == IntentType.CHITCHAT:
             return ContextRecallResponse()
+        if request.intent == IntentType.META_QA:
+            return self._recall_meta_qa(request)
 
         query_lower = request.canonical_query.lower()
         blacklists = self._repo.list_blacklists(active_only=True)
@@ -120,6 +122,69 @@ class InProcessHubClient:
             tables=selected_tables,
             lineage=lineage,
             existing_jobs=existing_jobs,
+            blocked_patterns=blocked_patterns,
+        )
+
+    def _recall_meta_qa(self, request: ContextRecallRequest) -> ContextRecallResponse:
+        """Recall catalog inventory or focused entity metadata for META_QA queries."""
+        query_lower = request.canonical_query.lower()
+        blacklists = self._repo.list_blacklists(active_only=True)
+        blocked_patterns = [r.target_pattern for r in blacklists]
+        col_rules = [r for r in blacklists if r.target_type == "column"]
+
+        all_metrics = self._repo.list_metrics(active_only=True)
+        matched_metrics = [
+            m
+            for m in all_metrics
+            if any(
+                kw.lower() in query_lower
+                for kw in (m.metric_id, m.name, *m.aliases)
+                if kw
+            )
+        ]
+
+        all_tables = [
+            self._sanitize_table(tbl, col_rules)
+            for tbl in self._repo.list_merged_catalog()
+            if not self._repo.is_table_blacklisted(tbl.urn, blacklists)
+        ]
+        matched_tables = [
+            t
+            for t in all_tables
+            if t.urn.split(".")[-1].lower() in query_lower or t.urn.lower() in query_lower
+        ]
+
+        is_inventory = any(
+            kw in query_lower
+            for kw in ("有哪些", "多少个", "所有", "全部", "列表", "清单", "目录", "盘点")
+        )
+        metrics_out = all_metrics if (is_inventory or not matched_metrics) else matched_metrics
+        tables_out = all_tables if (is_inventory or not matched_tables) else matched_tables
+
+        all_jobs = self._repo.list_jobs()
+        unified_edges = self._merge_unified_lineage(self._repo.list_lineage(), all_jobs)
+        if is_inventory or not matched_tables:
+            lineage_out = unified_edges
+            jobs_out = [j.model_dump(mode="json") for j in all_jobs]
+        else:
+            focus_urns = {t.urn for t in matched_tables}
+            lineage_out = [
+                e
+                for e in unified_edges
+                if e.upstream_urn in focus_urns or e.downstream_urn in focus_urns
+            ]
+            jobs_out = [
+                j.model_dump(mode="json")
+                for j in all_jobs
+                if any(u in focus_urns for u in (*j.source_urns, *j.target_urns))
+            ]
+
+        return ContextRecallResponse(
+            metrics=metrics_out,
+            tables=tables_out,
+            lineage=lineage_out,
+            existing_jobs=jobs_out,
+            data_sources=self._repo.list_data_sources(),
             blocked_patterns=blocked_patterns,
         )
 
