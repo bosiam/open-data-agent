@@ -9,8 +9,8 @@ English | [中文版](AGENTS_zh.md)
 - `packages/oda-hub/` — Control & Context Hub (`YamlFileHubRepository`, `InProcessHubClient`, FastAPI `app.py`).
 - `packages/oda-agent/` — LangGraph `StateGraph`, SQLite runtime store/checkpointer, `BuiltinLangChainRouter`. **NEVER import `oda_hub`.**
 - `packages/oda-adapters/` — Concrete SPI adapters (`SqliteQueryAdapter`, mocks, tracing).
-- `docs/` — Modular design specs (`docs/README.md`, `docs/specs/mvp-v0.1-golden-cases.md`).
-- `docs/engineering/harness-changelog.md` — Append-only log of implementation lessons & workflow upgrades.
+- `docs/` — Modular architecture specs (`docs/README.md` indexes `01`–`06`; TODO backlog in `docs/06-mvp-roadmap.md`; golden cases in `docs/specs/mvp-v0.1-golden-cases.md`).
+- `docs/engineering/` — Read before editing graph/tests: `nodes-dependency-analysis.md` (15-node state read/write matrix), `mock-strategy-guide.md` (L1–L4 mock redlines), `eval-report.md` (quant eval & `BC-01`–`BC-05`), `harness-changelog.md` (lessons log).
 - `features.json` — Structured slice tracker (`todo | passing`). Work on **one slice at a time**.
 
 ## 2. Mandatory Commands (Must Pass Before Delivery)

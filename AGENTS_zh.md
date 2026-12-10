@@ -9,8 +9,8 @@
 - `packages/oda-hub/` — 控制与上下文面（`YamlFileHubRepository`、`InProcessHubClient`、FastAPI `app.py`）。
 - `packages/oda-agent/` — LangGraph `StateGraph`、SQLite 运行时存储与断点、`BuiltinLangChainRouter`。**严禁直接 `import oda_hub`。**
 - `packages/oda-adapters/` — 可插拔 SPI 适配器（`SqliteQueryAdapter`、Mock 栈、Tracing）。
-- `docs/` — 模块化设计文档（`docs/README.md`、`docs/specs/mvp-v0.1-golden-cases.md`）。
-- `docs/engineering/harness-changelog.md` — 踩坑根因下沉与工作流演进日志。
+- `docs/` — 模块化架构文档（`docs/README.md` 索引 `01`~`06`；下版本 TODO 见 `docs/06-mvp-roadmap.md`；验收基线见 `docs/specs/mvp-v0.1-golden-cases.md`）。
+- `docs/engineering/` — 改动图节点或测试前必读：`nodes-dependency-analysis.md`（15 节点状态读写矩阵）、`mock-strategy-guide.md`（L1–L4 Mock 红线）、`eval-report.md`（量化评测与 `BC-01`~`BC-05`）、`harness-changelog.md`（踩坑演进日志）。
 - `features.json` — 单切片进度表（`todo | passing`），**每次只专注交付 1 个切片**。
 
 ## 2. 交付前必跑的 4 道硬门禁命令

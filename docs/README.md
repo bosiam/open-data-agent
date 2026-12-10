@@ -16,7 +16,9 @@
 | **06** | [06-mvp-roadmap.md](06-mvp-roadmap.md) | MVP 承重墙 vs 延后项、M0/M1 已交付状态（`v0.1.0`）与 M2/M3 迭代路线 | 项目管理 / 核心研发 |
 | **Spec** | [specs/mvp-v0.1-golden-cases.md](specs/mvp-v0.1-golden-cases.md) | **M0/M1 验收基线**：L1–L4 测试金字塔与 12 个 Golden Acceptance Cases 实测验收记录 | 研发 / QA |
 | **Cases** | [specs/ecommerce-20-cases.md](specs/ecommerce-20-cases.md) | **业务场景库**：22 个电商典型数据需求场景（覆盖即席/BI/API/标签/特征/Excel/数据接入/异动） | 产品 / Eval 评测 |
-| **Eval** | [engineering/eval-report.md](engineering/eval-report.md) | **量化评测与 Badcase 报告**：15 项 0-Token 量化指标（Recall@K / 准确率 / 护栏 / Skill 路由）与 `BC-01`~`BC-04` 归因 | 研发 / QA / 算法 |
+| **Eval** | [engineering/eval-report.md](engineering/eval-report.md) | **量化评测与 Badcase 报告**：15 项 0-Token 量化指标（Recall@K / 准确率 / 护栏 / Skill 路由）与 `BC-01`~`BC-05` 归因 | 研发 / QA / 算法 |
+| **Nodes** | [engineering/nodes-dependency-analysis.md](engineering/nodes-dependency-analysis.md) | **15 节点依赖与状态读写矩阵**：每个节点的 `AgentState` 读写契约、Port/LLM/Prompt 依赖与测试难度 | Agent 研发 / 重构 |
+| **Testing** | [engineering/mock-strategy-guide.md](engineering/mock-strategy-guide.md) | **测试可信度分层与 Mock 红线**：L1–L4 真实度矩阵、`SpyChatModel` 规范与 5 条测试红线 | 全员 / QA |
 | **Changelog** | [engineering/harness-changelog.md](engineering/harness-changelog.md) | **工程演进日志**：踩坑根因下沉表与工作流/Lint/测试规范迭代记录（仓库协作约定见 [AGENTS_zh.md](../AGENTS_zh.md) / [AGENTS.md](../AGENTS.md)） | 研发 / 维护者 |
 
 ---

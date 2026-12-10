@@ -55,3 +55,7 @@
 - [ ] **Web 会话页内联图表渲染（双轨展示）**
   - 默认轨：前端直接消费 `POST /api/chat` 已返回的 `chart_spec`（ECharts `option` JSON），在会话消息卡片内原生渲染交互式图表（支持 hover/缩放/导出 PNG）；CLI 侧同步支持导出单文件 `.html` 浏览器预览。
   - 高级分析轨：对接 `SandboxPort` 隔离沙箱跑 Python（`pandas`/`matplotlib`/`seaborn`），对热力图、箱线图、留存矩阵、回归预测等复杂统计图返回 PNG/SVG 附件并在会话页内直接展示。
+- [ ] **记忆体系闭环与治理升级（对应 `docs/04` §4.5）**
+  - 补齐 `sessions` 表、富结构 `task_messages`（`trace_id` / `draft_sql` / `chart_spec` / `execution_path`）与 `GET /api/sessions` 历史回放接口，以及 `user_preferences` 写入入口。
+  - `memory_cases` 命名空间隔离（`personal:{user_id}` vs `org:{domain}`）与统一门禁：个人案例仅过自动脱敏护栏，**组织共享案例与记忆变更复用 `ReleaseBundle` + 域 Owner 审批 + SoD**（Owner 驳回签署的 Badcase 经脱敏后直接生效）。
+  - `memory_cases` 双层过期失效（禁物理删除）：Sliding TTL（个人 90 天 / 组织 180 天，软标 `expired`）+ 元数据变更主动失效（表 `drift_warning`/下线、指标 `version` 升级、新增黑名单时标 `stale`），并打通 `active` 案例召回注入 `sql_generate.md` 闭环。

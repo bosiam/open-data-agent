@@ -65,23 +65,43 @@
 
 ## 4.5 记忆体系与 4 类运行时持久化存储矩阵
 
-> **重要工程原则**：慢变配置（目录、指标、黑名单）在 MVP 可走 `data_pool/*.yaml`，但**会话历史、Checkpoint、多轮摘要与个人记忆均属于运行时动态状态，从 MVP 第一天起就必须落持久化数据库（MVP 默认本地单文件 SQLite `oda_runtime.db`，生产切 PostgreSQL），绝不仅存内存**。
+> **重要工程原则**：慢变配置（目录、指标、黑名单）在 MVP 可走 `data_pool/*.yaml`，但**会话历史、Checkpoint、多轮摘要与个人/组织记忆均属于运行时动态状态，从 MVP 第一天起就必须落持久化数据库（MVP 默认本地单文件 SQLite `oda_runtime.db`，生产切 PostgreSQL），绝不仅存内存**。
 
-### 1. 四类运行时持久化存储矩阵
+### 1. 四类运行时持久化存储矩阵（含实现状态）
 
-| 数据类型 | 持久化载体（MVP → 生产） | 写入方与读取场景 |
-|---|---|---|
-| **① 人类对话存档**<br>`sessions` + `task_messages` | SQLite (`oda_runtime.db`) → PostgreSQL（SQLAlchemy） | **后端统一落盘**（绝不依赖前端回调，防断网丢消息）；保存完整回答、图表与执行轨迹，供前端历史列表与审计回放 |
-| **② LangGraph 图状态断点**<br>`checkpoints` | `SqliteCheckpointSaver` → `AsyncPostgresSaver` | 绑定 `thread_id` 自动持久化每步图状态，支持 `interrupt()` 跨小时/跨天挂起恢复与服务重启不丢任务 |
-| **③ 多轮上下文滑动摘要**<br>`session_turn_summaries` | SQLite → PostgreSQL | 每轮结束由 `archive_memory` 生成精炼摘要（**原问题 + 口径/计划 + 关键数字结论**），下游 `query_enhance` 仅取最近 5 轮，防 Token 爆炸同时支撑“那华北呢”等指代追问 |
-| **④ 个人长期记忆与组织经验**<br>`user_preferences` + `memory_cases` | LangGraph `BaseStore`（SQLite → `AsyncPostgresStore`） | 个人私有命名空间 `(user_id, "personal_prefs" \| "personal_cases")`；组织共享命名空间 `(domain, "org_shared")`（含审批驳回沉淀的 Bad Case）；个人案例需脱敏并经 `Admin/Owner` 确认后晋升为组织记忆 |
-
-### 2. 记忆与知识库五层逻辑模型
-
-| 层级 | 内容 | 抽象接口 | 生产 / 单机默认实现 |
+| 数据类型 | 持久化载体（MVP → 生产） | 实现状态 | 写入方与读取场景 |
 |---|---|---|---|
-| **① 工作记忆** | 会话消息流、当前路径、草稿中间态 | LangGraph `BaseCheckpointSaver` | 生产 Postgres / 单机 SQLite |
-| **② 实时上下文** | 集群负载、作业运行态 | 执行面实时 Adapter | 实时 API（**严禁进向量库**） |
-| **③ 结构化知识** | 业务术语、指标字典（`DataLogicAsset`）、Join 图谱 | Hub 关系型数据池 | MVP `data_pool/*.yaml` → 生产 PostgreSQL |
-| **④ 案例与文档记忆** | 历史需求、最终 SQL、**被驳回的 Bad Case**、建模文档 | `MemoryStore` + 3 级演进检索 | Level 0 BM25 → Level 1 `pgvector` → Level 2 独立向量库 |
-| **⑤ 用户记忆** | 个人常用 `domain` 标签、默认交付形态、口径习惯 | `MemoryStore` (`UserPreference`) | `user_id` KV 直查（SQLite → Postgres） |
+| **① 人类对话存档**<br>`sessions` + `task_messages` | SQLite (`oda_runtime.db`) → PostgreSQL（SQLAlchemy） | ✅ `task_messages` 纯文本存档已实现<br>🚧 `sessions` 表、富结构字段（`trace_id`/`sql`/`chart_spec`）与 `GET /api/sessions` 回放接口规划中 | **后端统一落盘**（绝不依赖前端回调，防断网丢消息）；规划补齐会话元数据与富结构消息，供前端历史列表与审计回放 |
+| **② LangGraph 图状态断点**<br>`lg_checkpoints` + `lg_writes` | `SqliteCheckpointSaver` → `AsyncPostgresSaver` | ✅ `SqliteCheckpointSaver` 已实现（支持跨重启恢复）<br>🚧 `AsyncPostgresSaver` 与 Checkpoint TTL 清理规划中 | 绑定 `thread_id` 自动持久化每步图状态，支持 `interrupt()` 跨小时/跨天挂起恢复与服务重启不丢任务 |
+| **③ 多轮上下文滑动摘要**<br>`session_turn_summaries` | SQLite → PostgreSQL | ✅ 读写闭环已实现（`query_enhance` 读近 5 轮、`chitchat` 读近 20 轮）<br>🚧 长会话摘要压缩与归档裁剪规划中 | 每轮结束由 `archive_memory` 记录 **原问题 + 改写问句 + 口径/计划 + 关键数字结论**，防 Token 爆炸并支撑多轮指代追问与会话回顾 |
+| **④ 个人长期记忆与组织经验**<br>`user_preferences` + `memory_cases` | SQLite → PostgreSQL（规划对齐 LangGraph `BaseStore`） | 🚧 表结构与驳回写入已建；**命名空间隔离、消费召回注入、`user_preferences` 写入入口、双层过期失效与统一审批门禁均在 v0.2 规划中** | 详见下方 §4.5.2 与 §4.5.3（解决当前 `memory_cases` 只写不读与陈旧案例污染问题） |
+
+### 2. 记忆写入门禁与命名空间隔离（复用 `ReleaseBundle`）
+
+所有**影响团队他人的记忆与案例变更**一律视为生产知识资产，**不另起审批流，直接复用 §4.2 的 `ReleaseBundle` + 域 Owner 审批 + SoD**：
+
+| 作用域 / 命名空间 | 影响范围 | 门禁策略 |
+|---|---|---|
+| **个人私有记忆**<br>`personal:{user_id}`（偏好与个人案例） | 仅提问人本人 | **仅过系统自动护栏（免人工审批）**：强制经过 `redact_sensitive` 脱敏 + 黑名单/敏感列拦截，严禁写入明文密钥或 L3/L4 敏感字段 |
+| **组织共享案例与记忆**<br>`org:{domain}`（个人案例晋升、团队 Few-Shot SQL、业务避坑规则） | 影响业务域所有成员 | **复用统一 `ReleaseBundle` 双重门禁**：<br>1. **前置自动门禁**：脱敏扫描 + `SqlglotValidator` 校验 SQL 合法、无黑名单表与敏感列；<br>2. **域 Owner 审批 + SoD**：提交 `ReleaseBundle(artifact_type="org_memory_case")`，由对应域 `Owner/Admin` 审批（`approver != applicant`），通过后由 `atomic_commit` 写入 `org:{domain}` 生效 |
+| **特例：审批驳回沉淀的 Badcase** | 域内共享避坑规则 | 驳回意见本身由域 `Owner/Admin` 签署，直接记录 `approved_by = approver_id` 经自动脱敏后写入 `org:{domain}`，避免同一审批人二次自审 |
+
+### 3. `memory_cases` 双层过期失效与消费闭环（No-Delete）
+
+为防止旧口径 SQL 或已变更表结构的历史案例反向污染生成结果，`memory_cases` 扩展治理字段 `namespace`、`referenced_urns`、`metric_versions`、`status`（`active | stale | expired | archived`，遵循禁物理删除）、`expires_at`、`last_used_at`、`hit_count`，执行**双层失效**：
+
+1. **时间过期（Sliding TTL）**：个人案例默认 90 天、组织共享案例默认 180 天未命中（`expires_at < now`）自动标为 `expired`；每次被成功复用且执行通过时刷新 `last_used_at`、`hit_count += 1` 并顺延 `expires_at`。
+2. **元数据变更主动失效（Event-driven，优先级高于 TTL）**：
+   - **写时主动失效**：`atomic_commit` 晋升新指标版本（`metrics.yaml` `version` 递增）、物理镜像同步触发 `drift_warning=true`、表下线或新增黑名单规则时，按 `referenced_urns` / `metric_versions` 将受影响案例批量标为 `status = stale`；
+   - **读时惰性校验**：召回注入 `sql_generate.md` 前二次比对当前指标版本与黑名单，不一致立即标 `stale` 并剔除。
+3. **消费闭环**：仅 `status = active` 且通过校验的案例参与混合检索（与 v0.2 领域知识库复用同一套 `HybridRrfRetriever`），按 Top-K 注入 `sql_generate.md`。
+
+### 4. 记忆与知识库五层逻辑模型
+
+| 层级 | 内容 | 抽象接口 | 实现状态 | 默认实现与演进 |
+|---|---|---|---|---|
+| **① 工作记忆** | 会话消息流、当前路径、草稿中间态 | LangGraph `BaseCheckpointSaver` | ✅ 已实现（SQLite） | 单机 SQLite → 生产 Postgres |
+| **② 实时上下文** | 集群负载、作业运行态 | 执行面实时 Adapter | 🚧 规划中（v0.3） | 实时 API（**严禁进向量库**） |
+| **③ 结构化知识** | 业务术语、指标字典、表目录、统一血缘 | Hub 仓储（`HubRepository`） | ✅ 已实现（YAML） | MVP `data_pool/*.yaml` → 生产 PostgreSQL |
+| **④ 案例与文档记忆** | 历史黄金 SQL、**被驳回的 Bad Case**、业务 FAQ、看板口径 | `MemoryStore` + `HybridRrfRetriever` | 🚧 规划中（v0.2） | 内存向量+BM25 RRF → `pgvector` → 独立向量库 |
+| **⑤ 用户记忆** | 个人常用 `domain` 标签、默认交付形态、口径习惯 | `UserPreference` KV | 🚧 表已建，缺写入入口 | `user_id` KV 直查（SQLite → Postgres） |

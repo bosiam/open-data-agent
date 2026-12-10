@@ -41,7 +41,7 @@
 ![Task 生命周期状态机](assets/task-state-machine.svg)
 
 - **两套可观测体系的职责边界（内嵌全路径轨迹 vs 外部 Langfuse）**：
-  - **1. 平台内嵌执行轨迹（`_wrap_node` → `execution_trace` + `oda_traces.jsonl`）**：覆盖全部 13 个图节点（零漏点），自动记录每次问答的**节点序列（`execution_path`）、单步耗时（`latency_ms`）、结果态（`ok` / `blocked` / `interrupted` / `error`）与人类可读摘要**，同步返回给 `ChatResponse`、CLI 与 0-Token CI 路径断言测试；**绝不存几十 KB 的 Prompt 原文**。
+  - **1. 平台内嵌执行轨迹（`_wrap_node` → `execution_trace` + `oda_traces.jsonl`）**：覆盖全部 15 个图节点（零漏点），自动记录每次问答的**节点序列（`execution_path`）、单步耗时（`latency_ms`）、结果态（`ok` / `blocked` / `interrupted` / `error`）与人类可读摘要**，同步返回给 `ChatResponse`、CLI 与 0-Token CI 路径断言测试；**绝不存几十 KB 的 Prompt 原文**。
   - **2. 外部 Langfuse 深度可观测（`TracingPort.get_callbacks()`）**：通过同一 `trace_id` + `session_id` 注入 LangGraph `config={"callbacks": [...], "metadata": {"langfuse_session_id": ..., "langfuse_user_id": ...}}`，专责记录**脱敏后的完整 Prompt / Completion 原文、Token 消耗与美元费用、嵌套 Span 树与在线打分**（未配 Key 时零开销返回 `[]`）。
   - **脱敏红线**：所有 Trace 写入 `oda_traces.jsonl` 或导出至 Langfuse 前强制经 `redact_sensitive()` 剔除 API Key、数据库凭证与 L3/L4 明文。
 
