@@ -19,5 +19,5 @@ description: 严格基于 oda-hub 召回元数据生成目标方言只读 SQL；
 
 命中指标：
 {metrics_desc}
-{lineage_desc}{skill_context}
+{lineage_desc}{policy_context}{skill_context}
 用户请求：{canonical_query}{fix_section}

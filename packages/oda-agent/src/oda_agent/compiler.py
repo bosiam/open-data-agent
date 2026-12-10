@@ -76,7 +76,9 @@ def _extract_query_predicates(query: str, table: dict[str, Any]) -> list[str]:
             safe_val = matched.replace("'", "''")
             predicates.append(f"{col_name} = '{safe_val}'")
 
-    _, _, measure_cols = _pick_columns(table)
+    date_cols, _, measure_cols = _pick_columns(table)
+    if date_cols and table.get("partition_keys"):
+        predicates.append(f"{date_cols[0]} IS NOT NULL")
     if measure_cols:
         target_col = measure_cols[0]
         gt_m = _GT_NUM_RE.search(query)
@@ -219,11 +221,14 @@ def draft_ddl_and_query_from_tables(
     measure = measure_cols[0] if measure_cols else ""
     agg_expr = f"SUM({measure}) AS total_{measure}" if measure else "COUNT(*) AS row_cnt"
 
+    where_part = f" WHERE {date_cols[0]} IS NOT NULL" if date_cols else ""
     if group_cols:
         g_str = ", ".join(group_cols)
-        select_sql = f"SELECT {g_str}, {agg_expr} FROM {bare_name} GROUP BY {g_str}"  # noqa: S608
+        select_sql = (
+            f"SELECT {g_str}, {agg_expr} FROM {bare_name}{where_part} GROUP BY {g_str}"  # noqa: S608
+        )
     else:
-        select_sql = f"SELECT {agg_expr} FROM {bare_name}"  # noqa: S608
+        select_sql = f"SELECT {agg_expr} FROM {bare_name}{where_part}"  # noqa: S608
 
     target_tbl = f"ads_{bare_name}_agg"
     comment = " /* PARTITION BY dt */" if "分区" in feedback else ""

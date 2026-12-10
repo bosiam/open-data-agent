@@ -81,7 +81,7 @@
   ├── metrics.yaml             # 已生效指标口径、Join 关系与枚举字典
   ├── jobs.yaml                # 存量/已上线离线·实时·同步任务静态目录（作业血缘单一事实源，不含瞬变运行态）
   ├── lineage.yaml             # 非作业血缘边（View / BI / OpenLineage 外部上报）；读时与 jobs.yaml 投影合一注入 Prompt
-  ├── blacklists.yaml          # 上下文黑名单与敏感字段策略
+  ├── governance_rules.yaml    # 声明式治理规则与黑名单（单点真相：全局/域/角色/数据源/表级合并）
   ├── roles.yaml               # 双角色 RBAC 工具白名单与 SoD 开关
   └── drafts/                  # Agent 回流的草稿与 ReleaseBundle（每单独立文件，天然防覆盖人工文件）
   ```

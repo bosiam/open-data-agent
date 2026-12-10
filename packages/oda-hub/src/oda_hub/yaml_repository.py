@@ -13,6 +13,7 @@ from oda_core.models import (
     CatalogBusinessOverlay,
     CatalogPhysicalMirror,
     DataSource,
+    GovernanceRule,
     JobSpec,
     LineageEdge,
     MergedTableCatalog,
@@ -22,6 +23,7 @@ from oda_core.models import (
     SourceRole,
     UpdatedBySource,
 )
+from oda_core.policy import derive_blacklist_rules
 
 
 class YamlFileHubRepository:
@@ -136,15 +138,21 @@ class YamlFileHubRepository:
         )
         return job
 
+    def list_governance_rules(self, active_only: bool = True) -> list[GovernanceRule]:
+        path = self.root / "governance_rules.yaml"
+        if not path.exists():
+            return []
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        items: list[dict[str, Any]] = []
+        if isinstance(raw, dict) and isinstance(raw.get("rules"), list):
+            items = [i for i in raw["rules"] if isinstance(i, dict)]
+        elif isinstance(raw, list):
+            items = [i for i in raw if isinstance(i, dict)]
+        rules = [GovernanceRule.model_validate(item) for item in items if item.get("rule_id")]
+        return [r for r in rules if r.enabled] if active_only else rules
+
     def list_blacklists(self, active_only: bool = True) -> list[BlacklistRule]:
-        rules = [
-            BlacklistRule.model_validate(item)
-            for item in self._read_yaml_list("blacklists.yaml")
-            if item.get("rule_id")
-        ]
-        if active_only:
-            return [r for r in rules if r.status == AssetStatus.ACTIVE]
-        return rules
+        return derive_blacklist_rules(self.list_governance_rules(active_only=active_only))
 
     def list_role_policies(self) -> list[RolePolicy]:
         path = self.root / "roles.yaml"

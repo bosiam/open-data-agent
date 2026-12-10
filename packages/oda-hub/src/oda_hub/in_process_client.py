@@ -11,6 +11,7 @@ from oda_core.models import (
     ContextRecallRequest,
     ContextRecallResponse,
     DataSource,
+    GovernanceRule,
     IntentType,
     JobSpec,
     LineageEdge,
@@ -277,6 +278,9 @@ class InProcessHubClient:
                         status=job.status,
                     )
         return list(merged.values())
+
+    def list_governance_rules(self, active_only: bool = True) -> list[GovernanceRule]:
+        return self._repo.list_governance_rules(active_only=active_only)
 
     def upsert_metric_draft(self, metric: MetricSpec) -> str:
         return self._repo.save_metric_draft(metric)

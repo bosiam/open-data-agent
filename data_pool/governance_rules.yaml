@@ -1,0 +1,77 @@
+version: "1.0"
+
+rules:
+  - rule_id: global_defaults
+    scope: global
+    target: "*"
+    enabled: true
+    merge_strategy: specific_wins
+    constraints:
+      max_time_range_days: 365
+      max_join_tables: 4
+      max_subquery_depth: 3
+      default_limit: 100
+      max_limit: 5000
+      forbid_select_star: true
+      forbid_cartesian_join: true
+      require_partition_filter: false
+      forbid_oltp_direct_query: true
+    actions:
+      max_time_range_days: BLOCK
+      max_join_tables: FEEDBACK_RETRY
+      max_subquery_depth: FEEDBACK_RETRY
+      default_limit: AUTO_REWRITE
+      max_limit: AUTO_REWRITE
+      forbid_select_star: FEEDBACK_RETRY
+      forbid_cartesian_join: BLOCK
+      require_partition_filter: FEEDBACK_RETRY
+      forbid_oltp_direct_query: BLOCK
+
+  - rule_id: global_security_redlines
+    scope: global
+    target: "*"
+    enabled: true
+    merge_strategy: tighten_only
+    constraints:
+      blocked_table_patterns:
+        - "ods_raw.*"
+      blocked_column_patterns:
+        - "*.phone"
+        - "*.id_card"
+    actions:
+      blocked_table_patterns: BLOCK
+      blocked_column_patterns: BLOCK
+
+  - rule_id: trade_orders_strict
+    scope: table
+    target: "trade.dwd_trade_orders_d"
+    enabled: true
+    merge_strategy: specific_wins
+    constraints:
+      max_time_range_days: 90
+      require_partition_filter: true
+      partition_columns:
+        - "dt"
+      max_limit: 1000
+    actions:
+      max_time_range_days: BLOCK
+      require_partition_filter: FEEDBACK_RETRY
+      max_limit: AUTO_REWRITE
+
+  - rule_id: traffic_dau_long_range
+    scope: table
+    target: "traffic.ads_traffic_dau_d"
+    enabled: true
+    merge_strategy: specific_wins
+    constraints:
+      max_time_range_days: 730
+    actions:
+      max_time_range_days: BLOCK
+
+  - rule_id: admin_limit_override
+    scope: role
+    target: "admin"
+    enabled: true
+    merge_strategy: specific_wins
+    constraints:
+      max_limit: 10000

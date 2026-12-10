@@ -15,6 +15,7 @@
 | **05** | [05-spi-data-model-and-deploy.md](05-spi-data-model-and-deploy.md) | 全模块 SPI 抽象矩阵、中立 ER 模型与状态机、OTel/Langfuse 追踪、并发降级与开源仓库目录规范 | 架构师 / 贡献者 |
 | **06** | [06-mvp-roadmap.md](06-mvp-roadmap.md) | MVP 承重墙 vs 延后项、M0/M1 已交付状态（`v0.1.0`）与 M2/M3 迭代路线 | 项目管理 / 核心研发 |
 | **Spec** | [specs/mvp-v0.1-golden-cases.md](specs/mvp-v0.1-golden-cases.md) | **M0/M1 验收基线**：L1–L4 测试金字塔与 12 个 Golden Acceptance Cases 实测验收记录 | 研发 / QA |
+| **Spec** | [specs/v0.2-governance-policy-engine.md](specs/v0.2-governance-policy-engine.md) | **v0.2 声明式规则引擎规范**：`governance_rules.yaml`、`PolicyEnginePort`、三段式检查点与 `RC-01`–`RC-10` 验收基线 | 架构师 / 研发 / QA |
 | **Cases** | [specs/ecommerce-20-cases.md](specs/ecommerce-20-cases.md) | **业务场景库**：22 个电商典型数据需求场景（覆盖即席/BI/API/标签/特征/Excel/数据接入/异动） | 产品 / Eval 评测 |
 | **Eval** | [engineering/eval-report.md](engineering/eval-report.md) | **量化评测与 Badcase 报告**：15 项 0-Token 量化指标（Recall@K / 准确率 / 护栏 / Skill 路由）与 `BC-01`~`BC-05` 归因 | 研发 / QA / 算法 |
 | **Nodes** | [engineering/nodes-dependency-analysis.md](engineering/nodes-dependency-analysis.md) | **15 节点依赖与状态读写矩阵**：每个节点的 `AgentState` 读写契约、Port/LLM/Prompt 依赖与测试难度 | Agent 研发 / 重构 |

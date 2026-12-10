@@ -155,3 +155,22 @@ def test_release_bundle_sod_and_role_enforcement(temp_pool: Path) -> None:
     )
     assert approved.status == ReleaseStatus.APPROVED
     assert approved.approver_id == "u_bob"
+
+
+def test_rc05_governance_rules_and_unified_blacklists_contract(temp_pool: Path) -> None:
+    """RC-05: Governance rules load cleanly and blacklists are derived without blacklists.yaml."""
+    from oda_core.policy import DefaultPolicyEngine
+    from oda_core.ports import PolicyEnginePort
+
+    assert isinstance(DefaultPolicyEngine(), PolicyEnginePort)
+    assert not (temp_pool / "blacklists.yaml").exists()
+
+    repo = YamlFileHubRepository(temp_pool)
+    client = InProcessHubClient(repo)
+    rules = client.list_governance_rules()
+    assert any(r.rule_id == "global_defaults" for r in rules)
+    assert any(r.rule_id == "global_security_redlines" for r in rules)
+
+    blacklists = client.list_blacklists()
+    patterns = {b.target_pattern for b in blacklists}
+    assert {"ods_raw.*", "*.phone", "*.id_card"}.issubset(patterns)

@@ -16,6 +16,7 @@
 | **血缘关系** | `LineagePort` | `get_lineage(urn, depth)`、`check_upstream_readiness()`、`emit_lineage(event)` | `SqlglotStaticLineage` / `OpenLineageMarquezAdapter` | DataHub Lineage / Apache Atlas / `NoopLineage` |
 | **语义翻译** | `SemanticPort` | `resolve_metric(name, domain)`、`compile_query(ast, dialect)` | `BuiltinSemanticAdapter` | Cube Core / dbt MetricFlow |
 | **SQL 校验转译** | `SqlEnginePort` | `validate_safe(sql, dialect)`、`extract_refs(sql)`、`inject_guardrails()`、`transpile(sql, read, write)` | `SqlglotValidator`（L1）+ `CalciteSidecar`（L2 可选） | 引擎原生 Dry-Run / 自定义方言校验器 |
+| **声明式规则引擎** | `PolicyEnginePort` | `resolve_effective_policy()`、`compute_global_time_range_ceiling()`、`evaluate_semantic()`、`evaluate_sql_ast()` | `DefaultPolicyEngine`（`oda_core.policy`，消费 `governance_rules.yaml`） | OPA（Open Policy Agent）/ 企业自研规则引擎 |
 | **数仓查询引擎** | `QueryPort` | `explain_sql(sql, dialect)`、`execute_readonly(sql, limit)` | `SqliteQueryAdapter` / `DuckDBAdapter` / `TrinoAdapter` | MySQL / ClickHouse / StarRocks / Doris |
 | **异构数据接入** | `IngestionPort` | `generate_sync_spec(src, dst)`、`submit_draft_sync()`、`publish_sync()`、`get_sync_status()` | `MockIngestionAdapter` / `SeaTunnelAdapter` | DataX / Flink CDC / Airbyte / Spark JDBC |
 | **离线批处理** | `BatchComputePort` | `explain_sql()`、`submit_draft_job()`、`publish_job()`、`get_job_status()` | `MockBatchAdapter` / `SparkAdapter` | Hive / MaxCompute / Snowflake |

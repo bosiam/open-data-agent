@@ -75,6 +75,7 @@ def test_prompt_templates_exist_and_render_cleanly() -> None:
         tables_desc="- t1",
         metrics_desc="- m1",
         lineage_desc="\nRecalled lineage & jobs:\n- src.t0 -> dw.t1 [type=batch_etl, job=job_1]\n",
+        policy_context="",
         skill_context="",
         canonical_query="total",
         fix_section="",
@@ -106,6 +107,7 @@ def test_prompt_templates_exist_and_render_cleanly() -> None:
         tables_desc="- t1",
         metrics_desc="- m1",
         lineage_desc="",
+        policy_context="",
         skill_context="",
         canonical_query="total",
         fix_section="",
@@ -323,18 +325,22 @@ def test_cross_domain_logistics_pool_works_without_agent_changes(tmp_path: Path)
         ],
     )
     _write_yaml(
-        pool_dir / "blacklists.yaml",
-        [
-            {
-                "rule_id": "bl_vault_pii",
-                "domain": "logistics",
-                "target_type": "table",
-                "target_pattern": "vault_pii.*",
-                "sensitivity_level": "L4",
-                "action": "BLOCK_CONTEXT",
-                "status": "active",
-            }
-        ],
+        pool_dir / "governance_rules.yaml",
+        {
+            "version": "1.0",
+            "rules": [
+                {
+                    "rule_id": "bl_vault_pii",
+                    "scope": "global",
+                    "target": "*",
+                    "enabled": True,
+                    "merge_strategy": "tighten_only",
+                    "constraints": {
+                        "blocked_table_patterns": ["vault_pii.*"],
+                    },
+                }
+            ],
+        },
     )
 
     with sqlite3.connect(warehouse_db) as conn:

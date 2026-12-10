@@ -28,20 +28,24 @@ from oda_core.models import (
     ColumnMeta,
     ContextRecallRequest,
     DataSource,
+    EffectivePolicy,
     IntentType,
     JobSpec,
     MetricSpec,
+    PolicyAction,
     ReleaseBundle,
     ReleaseStatus,
     SopPath,
     SourceRole,
     UserRole,
 )
+from oda_core.policy import DefaultPolicyEngine, extract_requested_time_range_days
 from oda_core.ports import (
     BIPort,
     CatalogPort,
     HubClient,
     IngestionPort,
+    PolicyEnginePort,
     QueryPort,
     SkillRegistryPort,
 )
@@ -144,6 +148,11 @@ class AgentState(TypedDict, total=False):
     committed_stages: list[str]
     matched_existing_job: dict[str, Any]
     ingestion_payload: dict[str, Any]
+    requested_time_range_days: int | None
+    effective_policy: dict[str, Any]
+    policy_warnings: list[str]
+    guardrail_retry_count: int
+    guardrail_retry_pending: bool
     execution_trace: Annotated[list[dict[str, Any]], operator.add]
 
 
@@ -165,6 +174,7 @@ class OpenDataAgentGraph:
         tier_models: dict[ModelTier, Any] | None = None,
         reference_date: date | None = None,
         prompt_loader: PromptLoader | None = None,
+        policy_engine: PolicyEnginePort | None = None,
         max_revisions: int = 3,
     ) -> None:
         self.hub_client = hub_client
@@ -179,6 +189,9 @@ class OpenDataAgentGraph:
         self.chat_model = chat_model
         self.tier_models: dict[ModelTier, Any] = dict(tier_models or {})
         self.validator = SqlglotValidator()
+        self.policy_engine: PolicyEnginePort = policy_engine or DefaultPolicyEngine(
+            validator=self.validator
+        )
         self.prompts = prompt_loader or PromptLoader()
         self._fixed_reference_date = reference_date
         self.max_revisions = max_revisions
@@ -236,9 +249,13 @@ class OpenDataAgentGraph:
             skill_context = "\nMatched Domain Skills:\n" + "\n---\n".join(loaded) + "\n"
 
         dialect = state.get("target_dialect", "sqlite")
+        policy_context = self._format_policy_prompt_context(state.get("effective_policy"))
+        effective_feedback = error_feedback or (
+            state.get("revision_feedback", "") if state.get("guardrail_retry_pending") else ""
+        )
         fix_section = (
-            f"\nPrevious SQL failed with error:\n{error_feedback}\nFix the SQL."
-            if error_feedback
+            f"\nPrevious SQL failed with error:\n{effective_feedback}\nFix the SQL."
+            if effective_feedback
             else ""
         )
         prompt = self.prompts.render(
@@ -248,6 +265,7 @@ class OpenDataAgentGraph:
             tables_desc="\n".join(tables_desc) or "(none)",
             metrics_desc="\n".join(metrics_desc) or "(none)",
             lineage_desc=lineage_desc,
+            policy_context=policy_context,
             skill_context=skill_context,
             canonical_query=state["canonical_query"],
             fix_section=fix_section,
@@ -512,7 +530,7 @@ class OpenDataAgentGraph:
         builder.add_conditional_edges(
             "query_enhance",
             self._route_after_enhance,
-            {"clarify": "clarify", "match": "context_match"},
+            {"blocked": "blocked_refusal", "clarify": "clarify", "match": "context_match"},
         )
         builder.add_edge("clarify", "context_match")
         builder.add_conditional_edges(
@@ -536,6 +554,7 @@ class OpenDataAgentGraph:
             self._route_after_guardrails,
             {
                 "blocked": "blocked_refusal",
+                "retry": "compile_or_draft",
                 "sql_only": "deliver_sql_only",
                 "execute": "execute_and_deliver",
                 "release_gate": "release_gate",
@@ -777,9 +796,41 @@ class OpenDataAgentGraph:
         canonical = canonical.replace("昨天", yesterday).replace(
             "最近 7 天", f"{seven_days_ago} 至 {yesterday}"
         )
-        return {"canonical_query": canonical}
+        requested_days = extract_requested_time_range_days(
+            canonical, reference_date=self.reference_date
+        )
+        if (
+            requested_days is not None
+            and state.get("intent") in (IntentType.DATA_QUERY.value, IntentType.BI_DASHBOARD.value)
+        ):
+            rules = self.hub_client.list_governance_rules()
+            ceiling = self.policy_engine.compute_global_time_range_ceiling(
+                rules, role=state.get("user_role")
+            )
+            if ceiling is not None and requested_days > ceiling:
+                ceiling_policy = EffectivePolicy(
+                    max_time_range_days=ceiling, applied_rule_ids=["global_ceiling"]
+                )
+                sem_res = self.policy_engine.evaluate_semantic(
+                    canonical, requested_days, ceiling_policy, checkpoint="PRE_SEMANTIC"
+                )
+                if not sem_res.passed:
+                    reason = "; ".join(v.message for v in sem_res.violations)
+                    self.runtime_store.record_audit(
+                        state["session_id"], state["user_id"], "POLICY_BLOCKED", reason
+                    )
+                    return {
+                        "canonical_query": canonical,
+                        "requested_time_range_days": requested_days,
+                        "sop_path": SopPath.BLOCKED.value,
+                        "status": "rejected",
+                        "blocked_reason": reason,
+                    }
+        return {"canonical_query": canonical, "requested_time_range_days": requested_days}
 
     def _route_after_enhance(self, state: AgentState) -> str:
+        if state.get("blocked_reason"):
+            return "blocked"
         q = state.get("canonical_query", "")
         prefs = self.runtime_store.get_user_preferences(state["user_id"])
         has_window = bool(re.search(r"\d+\s*(?:天|日|d|day)", q, re.IGNORECASE))
@@ -1047,6 +1098,7 @@ class OpenDataAgentGraph:
                 q,
             )
 
+        effective_policy = self._resolve_state_policy(state, tables, mentioned_sources)
         oltp_table_blocked = (
             state.get("intent") == IntentType.DATA_QUERY.value
             and bool(tables)
@@ -1057,7 +1109,9 @@ class OpenDataAgentGraph:
             and bool(mentioned_sources)
             and all(not ds.allow_direct_query for ds in mentioned_sources)
         )
-        if oltp_table_blocked or oltp_source_blocked:
+        if effective_policy.forbid_oltp_direct_query and (
+            oltp_table_blocked or oltp_source_blocked
+        ):
             self.runtime_store.record_audit(
                 state["session_id"],
                 state["user_id"],
@@ -1073,6 +1127,25 @@ class OpenDataAgentGraph:
                     "create an ingestion sync job."
                 ),
             }
+
+        if state.get("intent") in (IntentType.DATA_QUERY.value, IntentType.BI_DASHBOARD.value):
+            pre_table_res = self.policy_engine.evaluate_semantic(
+                q,
+                state.get("requested_time_range_days"),
+                effective_policy,
+                checkpoint="PRE_TABLE",
+            )
+            if not pre_table_res.passed:
+                reason = "; ".join(v.message for v in pre_table_res.violations)
+                self.runtime_store.record_audit(
+                    state["session_id"], state["user_id"], "POLICY_BLOCKED", reason
+                )
+                return {
+                    "sop_path": SopPath.BLOCKED.value,
+                    "status": "rejected",
+                    "effective_policy": effective_policy.model_dump(mode="json"),
+                    "blocked_reason": reason,
+                }
 
         dup_job = self._find_matching_online_job(state, tables, q)
         if dup_job is not None:
@@ -1112,9 +1185,56 @@ class OpenDataAgentGraph:
             )
         )
         out = self._attach_staged_queue(
-            {"sop_path": sop_path, "target_dialect": dialect}, state, sop_path, q
+            {
+                "sop_path": sop_path,
+                "target_dialect": dialect,
+                "effective_policy": effective_policy.model_dump(mode="json"),
+            },
+            state,
+            sop_path,
+            q,
         )
         return out
+
+    def _resolve_state_policy(
+        self,
+        state: AgentState,
+        tables: list[dict[str, Any]],
+        mentioned_sources: list[DataSource] | None = None,
+    ) -> EffectivePolicy:
+        rules = self.hub_client.list_governance_rules()
+        ds_id: str | None = None
+        if tables and tables[0].get("source_id"):
+            ds_id = str(tables[0]["source_id"])
+        elif mentioned_sources:
+            ds_id = mentioned_sources[0].source_id
+        return self.policy_engine.resolve_effective_policy(
+            rules,
+            domain=state.get("domain"),
+            role=state.get("user_role"),
+            datasource_id=ds_id,
+            table_urns=[str(t["urn"]) for t in tables if t.get("urn")],
+        )
+
+    @staticmethod
+    def _format_policy_prompt_context(policy_dict: dict[str, Any] | None) -> str:
+        if not policy_dict:
+            return ""
+        parts = []
+        if policy_dict.get("max_time_range_days"):
+            parts.append(f"max_time_range_days={policy_dict['max_time_range_days']}")
+        if policy_dict.get("max_limit"):
+            parts.append(f"max_limit={policy_dict['max_limit']}")
+        if policy_dict.get("max_join_tables"):
+            parts.append(f"max_join_tables={policy_dict['max_join_tables']}")
+        if policy_dict.get("forbid_select_star"):
+            parts.append("forbid_select_star=true (never use SELECT *)")
+        if policy_dict.get("require_partition_filter"):
+            pcols = ", ".join(policy_dict.get("partition_columns") or ["dt"])
+            parts.append(f"require_partition_filter=true (WHERE must filter on: {pcols})")
+        if not parts:
+            return ""
+        return "\nGovernance policy quotas (MUST obey):\n- " + "\n- ".join(parts) + "\n"
 
     @staticmethod
     def _resolve_default_dialect(sources: list[DataSource]) -> str:
@@ -1277,9 +1397,10 @@ class OpenDataAgentGraph:
         sync_spec["stripped_sensitive_columns"] = stripped
         sync_draft = self.ingestion_port.submit_draft_sync(sync_spec)
 
+        col_select = ", ".join(c.name for c in safe_cols)
         return {
             "draft_ddl": ddl,
-            "draft_sql": f"SELECT * FROM ods.{table_name} LIMIT 10",  # noqa: S608
+            "draft_sql": f"SELECT {col_select} FROM ods.{table_name} LIMIT 10",  # noqa: S608
             "target_dialect": target_dialect,
             "ingestion_payload": {
                 "source_urn": mirror.urn,
@@ -1408,6 +1529,58 @@ class OpenDataAgentGraph:
         sql = state.get("draft_sql", "")
         ddl = state.get("draft_ddl", "")
         dialect = state.get("target_dialect", "sqlite")
+        rules = self._collect_blacklist_rules(state)
+        policy = self._load_effective_policy(state, sql=sql, dialect=dialect)
+
+        violations: list[str] = []
+        warnings: list[str] = []
+        normalized_sql = sql
+        retry_action = False
+        is_pure_metric_stage = (
+            state.get("approval_mode") == "staged" and state.get("current_stage") == "metric"
+        )
+        if not is_pure_metric_stage or sql:
+            eval_res = self.policy_engine.evaluate_sql_ast(
+                sql, dialect=dialect, policy=policy, blacklists=rules
+            )
+            violations.extend(v.message for v in eval_res.violations)
+            warnings.extend(eval_res.warnings)
+            normalized_sql = eval_res.normalized_sql
+            retry_action = eval_res.action == PolicyAction.FEEDBACK_RETRY
+        if ddl:
+            ddl_val = self.validator.validate_safe(
+                ddl, dialect=dialect, blacklists=rules, allow_ddl=True, default_limit=None
+            )
+            violations.extend(ddl_val.violations)
+            if ddl_val.violations:
+                retry_action = False
+
+        if violations:
+            reason = "; ".join(violations)
+            retries = state.get("guardrail_retry_count", 0)
+            if retry_action and retries < 1 and self._get_model("tier_sql") is not None:
+                return {
+                    "guardrail_retry_count": retries + 1,
+                    "guardrail_retry_pending": True,
+                    "revision_feedback": reason,
+                }
+            self.runtime_store.record_audit(
+                state["session_id"], state["user_id"], "GUARDRAILS_BLOCKED", reason
+            )
+            return {
+                "sop_path": SopPath.BLOCKED.value,
+                "status": "rejected",
+                "guardrail_retry_pending": False,
+                "blocked_reason": reason,
+            }
+
+        return {
+            "draft_sql": normalized_sql,
+            "policy_warnings": warnings,
+            "guardrail_retry_pending": False,
+        }
+
+    def _collect_blacklist_rules(self, state: AgentState) -> list[BlacklistRule]:
         rules = list(self.hub_client.list_blacklists())
         for tbl in state.get("recalled_tables", []):
             bare = str(tbl.get("urn", "")).split(".")[-1]
@@ -1421,40 +1594,31 @@ class OpenDataAgentGraph:
                             action="DENY_EXPORT",
                         )
                     )
+        return rules
 
-        violations: list[str] = []
-        normalized_sql = sql
-        is_pure_metric_stage = (
-            state.get("approval_mode") == "staged" and state.get("current_stage") == "metric"
-        )
-        if not is_pure_metric_stage or sql:
-            val = self.validator.validate_safe(
-                sql, dialect=dialect, blacklists=rules, default_limit=100
-            )
-            violations.extend(val.violations)
-            normalized_sql = val.normalized_sql
-        if ddl:
-            ddl_val = self.validator.validate_safe(
-                ddl, dialect=dialect, blacklists=rules, allow_ddl=True, default_limit=None
-            )
-            violations.extend(ddl_val.violations)
-
-        if violations:
-            reason = "; ".join(violations)
-            self.runtime_store.record_audit(
-                state["session_id"], state["user_id"], "GUARDRAILS_BLOCKED", reason
-            )
-            return {
-                "sop_path": SopPath.BLOCKED.value,
-                "status": "rejected",
-                "blocked_reason": reason,
-            }
-
-        return {"draft_sql": normalized_sql}
+    def _load_effective_policy(
+        self, state: AgentState, sql: str | None = None, dialect: str = "sqlite"
+    ) -> EffectivePolicy:
+        if sql:
+            val = self.validator.validate_safe(sql, dialect=dialect, default_limit=None)
+            sql_bare_tables = {t.split(".")[-1].lower() for t in val.referenced_tables}
+            if sql_bare_tables:
+                matched_tables = [
+                    t
+                    for t in state.get("recalled_tables", [])
+                    if str(t.get("urn", "")).split(".")[-1].lower() in sql_bare_tables
+                ]
+                return self._resolve_state_policy(state, matched_tables)
+        raw_pol = state.get("effective_policy")
+        if raw_pol:
+            return EffectivePolicy.model_validate(raw_pol)
+        return self._resolve_state_policy(state, state.get("recalled_tables", []))
 
     def _route_after_guardrails(self, state: AgentState) -> str:
         if state.get("blocked_reason"):
             return "blocked"
+        if state.get("guardrail_retry_pending"):
+            return "retry"
         if state.get("sql_only"):
             return "sql_only"
         if state["sop_path"] in (SopPath.PATH_B.value, SopPath.PATH_C.value):
@@ -1488,14 +1652,15 @@ class OpenDataAgentGraph:
 
         if not res.ok and self._get_model("tier_sql") is not None:
             fixed_sql = self._generate_sql_with_llm(state, error_feedback=res.error)
-            if fixed_sql:
-                val = self.validator.validate_safe(
+            if fixed_sql and not fixed_sql.startswith("CANNOT_ANSWER:"):
+                policy = self._load_effective_policy(state, sql=fixed_sql, dialect=dialect)
+                val = self.policy_engine.evaluate_sql_ast(
                     fixed_sql,
                     dialect=dialect,
-                    blacklists=self.hub_client.list_blacklists(),
-                    default_limit=100,
+                    policy=policy,
+                    blacklists=self._collect_blacklist_rules(state),
                 )
-                if val.is_valid:
+                if val.passed:
                     sql = val.normalized_sql
                     res = self.query_port.execute_readonly(sql, dialect=dialect, limit=100)
 
@@ -1531,6 +1696,8 @@ class OpenDataAgentGraph:
             answer += f" 私有预览看板已生成：{bi_draft['preview_url']}"
         if guidance:
             answer += f" {guidance}"
+        for warn in state.get("policy_warnings") or []:
+            answer += f"\n⚠️ 治理提示：{warn}"
 
         return {
             "draft_sql": sql,

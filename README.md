@@ -3,7 +3,7 @@
 中文文档 | [English](README_en.md)
 
 <p>
-  <img src="https://img.shields.io/badge/L1--L3%20Tests-69%2F69%20PASSED-2ea44f?style=flat" alt="Tests" />
+  <img src="https://img.shields.io/badge/L1--L3%20Tests-79%2F79%20PASSED-2ea44f?style=flat" alt="Tests" />
   <img src="https://img.shields.io/badge/Quant%20Eval-15%2F15%20%28100%25%29-2ea44f?style=flat" alt="Quant Eval" />
   <img src="https://img.shields.io/badge/Live%20Gemini%20Eval-8%2F8%20PASSED-0969da?style=flat" alt="Live Gemini Eval" />
   <img src="https://img.shields.io/badge/Blacklist%20Leak-0%25-2ea44f?style=flat" alt="Security" />
@@ -21,10 +21,10 @@
 | 核心难题 | 传统纯 LLM 方案的局限 | Open Data Agent 架构方案 |
 |---|---|---|
 | **口径一致性** | 每次自由生成 SQL，同一指标跨轮次容易口径漂移 | **双轨编译**：标准指标走确定性编译（0 幻觉），开放查数与 DDL/ETL 走 `tier_sql` + 方言提示 + L1 AST 护栏 |
-| **生产安全边界** | 依赖提示词软约束，存在误删表、越权查敏感列风险 | **代码级硬门禁**：AST 禁删、入口明文密码脱敏拦截、黑名单表与 L3/L4 敏感列物理剔除、受限业务库保护（`allow_direct_query=false`） |
+| **生产安全边界** | 依赖提示词软约束，存在误删表、越权查敏感列、无节制全表扫描风险 | **声明式规则引擎三段式检查点**（`governance_rules.yaml` + `PolicyEnginePort`）：全局天花板语义短路 → 表级/数据源级前置检查（配额 `specific_wins`、黑名单 `tighten_only`）→ AST 终检（禁删、禁 `SELECT *`、禁笛卡尔积、LIMIT 自动裁剪、1 次 `FEEDBACK_RETRY`） |
 | **资产变更治理** | 问答直接写生产或缺乏分域审批职责分离 | **分阶段域审批 Loop（Fail-Fast + SoD）**：`metric_owner → data_eng_owner → bi_owner` 逐级过审，上游驳回即止 |
 | **全链路可观测** | 执行链路黑盒，路由、延迟与报错难以定位 | **全节点轨迹监控**：每轮输出 `[Trace <id>]` 路径与耗时，支持 `/trace` 可读时间线与 **Langfuse** 零侵入对接 |
-| **量化评测与防回归** | 缺乏客观评测指标与 Badcase 回归闭环 | **四层验证金字塔**：69 项 0-Token 确定性测试（全路径轨迹 + AST 架构边界 + 跨行业域泛化）+ 15 项量化评测 + `BC-01`~`BC-05` 闭环 |
+| **量化评测与防回归** | 缺乏客观评测指标与 Badcase 回归闭环 | **四层验证金字塔**：79 项 0-Token 确定性测试（全路径轨迹 + 策略引擎检查点 + AST 架构边界 + 跨行业域泛化）+ 15 项量化评测 + `BC-01`~`BC-05` 闭环 |
 
 ---
 
@@ -99,7 +99,7 @@ Trace: trace_2233253b09 | Session: cli_69eb0aba | Steps: 5 | Total: 558.2 ms
 cd open-data-agent
 uv sync --dev
 
-# 1. 运行 69 项 L1/L2/L3 自动化测试（含 12 个黄金用例、全路径轨迹断言、跨行业泛化与 AST 架构边界）
+# 1. 运行 79 项 L1/L2/L3 自动化测试（含 12 个黄金用例、策略引擎检查点、全路径轨迹断言、跨行业泛化与 AST 架构边界）
 uv run pytest -q
 
 # 2. 运行 15 项 Agent & Skill 量化评测并生成 Badcase 归因报告

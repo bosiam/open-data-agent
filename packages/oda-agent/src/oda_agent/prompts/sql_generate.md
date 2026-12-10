@@ -19,5 +19,5 @@ Available catalog tables:
 
 Matched metrics:
 {metrics_desc}
-{lineage_desc}{skill_context}
+{lineage_desc}{policy_context}{skill_context}
 User request: {canonical_query}{fix_section}

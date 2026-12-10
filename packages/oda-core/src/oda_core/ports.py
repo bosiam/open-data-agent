@@ -11,9 +11,12 @@ from oda_core.models import (
     ContextRecallRequest,
     ContextRecallResponse,
     DataSource,
+    EffectivePolicy,
+    GovernanceRule,
     JobSpec,
     LineageEdge,
     MetricSpec,
+    PolicyEvaluationResult,
     QueryExecutionResult,
     QueryExplainResult,
     ReleaseBundle,
@@ -34,6 +37,7 @@ class HubRepository(Protocol):
     def list_lineage(self) -> list[LineageEdge]: ...
     def list_jobs(self) -> list[JobSpec]: ...
     def list_blacklists(self, active_only: bool = True) -> list[BlacklistRule]: ...
+    def list_governance_rules(self, active_only: bool = True) -> list[GovernanceRule]: ...
     def list_role_policies(self) -> list[RolePolicy]: ...
 
     def register_data_source(self, source: DataSource) -> DataSource: ...
@@ -76,6 +80,7 @@ class HubClient(Protocol):
     def add_lineage_edge(self, edge: LineageEdge) -> LineageEdge: ...
     def register_job(self, job: JobSpec) -> JobSpec: ...
     def list_blacklists(self) -> list[BlacklistRule]: ...
+    def list_governance_rules(self, active_only: bool = True) -> list[GovernanceRule]: ...
 
 
 @runtime_checkable
@@ -188,3 +193,45 @@ class TracingPort(Protocol):
         session_id: str,
         user_id: str,
     ) -> list[Any]: ...
+
+
+@runtime_checkable
+class PolicyEnginePort(Protocol):
+    """Declarative governance policy resolver & multi-checkpoint evaluator."""
+
+    def resolve_effective_policy(
+        self,
+        rules: list[GovernanceRule],
+        *,
+        domain: str | None = None,
+        role: str | None = None,
+        datasource_id: str | None = None,
+        table_urns: list[str] | None = None,
+    ) -> EffectivePolicy: ...
+
+    def compute_global_time_range_ceiling(
+        self,
+        rules: list[GovernanceRule],
+        *,
+        role: str | None = None,
+    ) -> int | None: ...
+
+    def evaluate_semantic(
+        self,
+        query: str,
+        time_range_days: int | None,
+        policy: EffectivePolicy,
+        *,
+        checkpoint: str = "PRE_SEMANTIC",
+    ) -> PolicyEvaluationResult: ...
+
+    def evaluate_sql_ast(
+        self,
+        sql: str,
+        dialect: str,
+        policy: EffectivePolicy,
+        *,
+        blacklists: list[BlacklistRule] | None = None,
+        allow_ddl: bool = False,
+        explain_result: QueryExplainResult | None = None,
+    ) -> PolicyEvaluationResult: ...
