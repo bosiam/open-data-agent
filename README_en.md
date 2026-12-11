@@ -3,7 +3,7 @@
 [中文文档](README.md) | English
 
 <p>
-  <img src="https://img.shields.io/badge/L1--L3%20Tests-79%2F79%20PASSED-2ea44f?style=flat" alt="Tests" />
+  <img src="https://img.shields.io/badge/L1--L3%20Tests-82%2F82%20PASSED-2ea44f?style=flat" alt="Tests" />
   <img src="https://img.shields.io/badge/Quant%20Eval-15%2F15%20%28100%25%29-2ea44f?style=flat" alt="Quant Eval" />
   <img src="https://img.shields.io/badge/Live%20Gemini%20Eval-8%2F8%20PASSED-0969da?style=flat" alt="Live Gemini Eval" />
   <img src="https://img.shields.io/badge/Blacklist%20Leak-0%25-2ea44f?style=flat" alt="Security" />
@@ -24,7 +24,7 @@
 | **Security Boundaries** | Soft prompt instructions cannot prevent destructive, PII, or runaway full-scan queries | **3-Stage Declarative Policy Engine** (`governance_rules.yaml` + `PolicyEnginePort`): global ceiling short-circuit → table/source pre-check (`specific_wins` quotas, `tighten_only` blacklists) → post-AST guardrails (No-Delete, no `SELECT *`, no cartesian joins, LIMIT auto-rewrite, 1x `FEEDBACK_RETRY`) |
 | **Asset Governance** | Direct writes or missing domain-owner separation of duties | **Staged Domain-Owner Loop (Fail-Fast + SoD)**: `metric_owner → data_eng_owner → bi_owner`; upstream rejection stops downstream waste |
 | **Observability** | Opaque execution; hard to inspect routing, latency, or failures | **Full-Path Node Tracing**: per-turn `[Trace <id>]` path & latency, in-chat `/trace` timeline, zero-intrusion **Langfuse** callback hook |
-| **Eval & Regression** | Ad-hoc manual checks without quantitative benchmarks | **4-Layer Test Pyramid**: 79 deterministic 0-token tests (full-path trajectories + policy checkpoints + AST package boundaries + cross-domain generalization) + 15 quantitative evals + `BC-01`–`BC-05` closure |
+| **Eval & Regression** | Ad-hoc manual checks without quantitative benchmarks | **4-Layer Test Pyramid**: 82 deterministic 0-token tests (full-path trajectories + policy gates + state-machine doc-sync gate + AST package boundaries + cross-domain generalization) + 15 quantitative evals + `BC-01`–`BC-05` closure |
 
 ---
 
@@ -76,7 +76,40 @@ Trace: trace_2233253b09 | Session: cli_69eb0aba | Steps: 5 | Total: 558.2 ms
 - **Lane 2 (Path A Read-Only Analytics)**: Standard queries, **inline ECharts without external BI**, and **Spark/Flink/Hive/ClickHouse `sql_only` delivery** (0 approvals)
 - **Lane 3 (Path B/C Governed Writes)**: Metrics, DDL/ETL jobs, and public BI dashboards routed through staged domain-owner approvals (`staged` / `bundled`) with auto-execution on commit
 
-![Open Data Agent LangGraph StateGraph Flow](docs/assets/stategraph-flow.svg)
+```mermaid
+flowchart TD
+    START(["START"]) --> intake["1. intake (Secret Guard + tier_fast Intent)"]
+    intake -->|blocked| blocked_refusal["14. blocked_refusal (0 DB Hard Block)"]
+    intake -->|chitchat / anomaly| deliver_chitchat["2. deliver_chitchat (Lane 0)"]
+    intake -->|continue| query_enhance["3. query_enhance (Rewrite + Gate 1 Global Ceiling)"]
+    deliver_chitchat --> archive_memory["15. archive_memory (SQLite Persist)"]
+    query_enhance -->|Gate 1 blocked| blocked_refusal
+    query_enhance -->|clarify| clarify["4. clarify (Human interrupt)"]
+    query_enhance -->|match| context_match["5. context_match (RRF Recall + Blacklist Strip)"]
+    clarify --> context_match
+    context_match -->|blocked| blocked_refusal
+    context_match -->|meta_qa| deliver_meta_qa["6. deliver_meta_qa (Lane 1 Meta Q&A)"]
+    context_match -->|check| complexity_check["7. complexity_check (Gate 2 Table Policy + Routing)"]
+    deliver_meta_qa --> archive_memory
+    complexity_check -->|Gate 2 blocked| blocked_refusal
+    complexity_check -->|draft| compile_or_draft["8. compile_or_draft (Dual-Track SQL / Drafts)"]
+    compile_or_draft --> guardrails["9. guardrails (Gate 3 Declarative AST Policy)"]
+    guardrails -->|blocked| blocked_refusal
+    guardrails -.->|FEEDBACK_RETRY <=1| compile_or_draft
+    guardrails -->|sql_only / dialect| deliver_sql_only["10. deliver_sql_only (Lane 2)"]
+    guardrails -->|execute| execute_and_deliver["11. execute_and_deliver (Sandbox + ECharts)"]
+    guardrails -->|Path B/C| release_gate["12. release_gate (Domain Owner + SoD)"]
+    release_gate -->|approve| atomic_commit["13. atomic_commit (Atomic Commit)"]
+    release_gate -.->|reject / revise| compile_or_draft
+    release_gate -->|cancel| archive_memory
+    atomic_commit -.->|next_stage| compile_or_draft
+    atomic_commit -->|execute| execute_and_deliver
+    atomic_commit -->|archive| archive_memory
+    deliver_sql_only --> archive_memory
+    execute_and_deliver --> archive_memory
+    blocked_refusal --> archive_memory
+    archive_memory --> END(["END"])
+```
 
 ---
 
@@ -99,7 +132,7 @@ Trace: trace_2233253b09 | Session: cli_69eb0aba | Steps: 5 | Total: 558.2 ms
 cd open-data-agent
 uv sync --dev
 
-# 1. Run 79 deterministic L1/L2/L3 tests (12 Golden Cases, policy checkpoints, trajectory assertions, cross-domain generalization, AST gates)
+# 1. Run 82 deterministic L1/L2/L3 tests (12 Golden Cases, policy gates, state-machine doc-sync gate, trajectories, AST gates)
 uv run pytest -q
 
 # 2. Run 15 quantitative Agent & Skill evals and generate the Badcase report

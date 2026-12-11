@@ -812,7 +812,7 @@ class OpenDataAgentGraph:
                     max_time_range_days=ceiling, applied_rule_ids=["global_ceiling"]
                 )
                 sem_res = self.policy_engine.evaluate_semantic(
-                    canonical, requested_days, ceiling_policy, checkpoint="PRE_SEMANTIC"
+                    canonical, requested_days, ceiling_policy, stage="PRE_SEMANTIC"
                 )
                 if not sem_res.passed:
                     reason = "; ".join(v.message for v in sem_res.violations)
@@ -1133,7 +1133,7 @@ class OpenDataAgentGraph:
                 q,
                 state.get("requested_time_range_days"),
                 effective_policy,
-                checkpoint="PRE_TABLE",
+                stage="PRE_TABLE",
             )
             if not pre_table_res.passed:
                 reason = "; ".join(v.message for v in pre_table_res.violations)

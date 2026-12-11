@@ -39,7 +39,24 @@
 
 ### Task 状态机与可观测分工
 
-![Task 生命周期状态机](assets/task-state-machine.svg)
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> in_progress: 发起任务 (intake)
+    in_progress --> awaiting_input: clarify / bind_datasource / release_gate interrupt
+    awaiting_input --> in_progress: Command(resume) 恢复执行
+    in_progress --> completed: 查询 / sql_only / 审批发布完成
+    in_progress --> rejected: 安全门禁拦截 / 审批驳回超限
+    in_progress --> failed: 执行引擎或受限源硬报错
+
+    state "ReleaseBundle 审批状态机 (ReleaseStatus)" as RB {
+        [*] --> pending: submit_release_bundle
+        pending --> approved: Admin 审批通过 (SoD)
+        pending --> rejected: Admin 驳回
+        approved --> archived: 软归档 (No Physical Delete)
+        rejected --> archived: 软归档
+    }
+```
 
 - **两套可观测体系的职责边界（内嵌全路径轨迹 vs 外部 Langfuse）**：
   - **1. 平台内嵌执行轨迹（`_wrap_node` → `execution_trace` + `oda_traces.jsonl`）**：覆盖全部 15 个图节点（零漏点），自动记录每次问答的**节点序列（`execution_path`）、单步耗时（`latency_ms`）、结果态（`ok` / `blocked` / `interrupted` / `error`）与人类可读摘要**，同步返回给 `ChatResponse`、CLI 与 0-Token CI 路径断言测试；**绝不存几十 KB 的 Prompt 原文**。

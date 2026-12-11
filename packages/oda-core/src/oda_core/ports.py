@@ -197,7 +197,7 @@ class TracingPort(Protocol):
 
 @runtime_checkable
 class PolicyEnginePort(Protocol):
-    """Declarative governance policy resolver & multi-checkpoint evaluator."""
+    """Declarative governance policy resolver & multi-stage gate evaluator."""
 
     def resolve_effective_policy(
         self,
@@ -222,7 +222,7 @@ class PolicyEnginePort(Protocol):
         time_range_days: int | None,
         policy: EffectivePolicy,
         *,
-        checkpoint: str = "PRE_SEMANTIC",
+        stage: str = "PRE_SEMANTIC",
     ) -> PolicyEvaluationResult: ...
 
     def evaluate_sql_ast(

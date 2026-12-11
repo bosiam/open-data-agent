@@ -161,7 +161,7 @@ def test_rc02_table_tightening_role_override_and_global_ceiling() -> None:
     admin_policy = engine.resolve_effective_policy(rules, role="admin")
     assert admin_policy.max_limit == 10000
 
-    # Dynamic Checkpoint 1 ceiling must accommodate local 730-day override
+    # Dynamic Policy Gate 1 ceiling must accommodate local 730-day override
     assert engine.compute_global_time_range_ceiling(rules, role="user") == 730
 
 

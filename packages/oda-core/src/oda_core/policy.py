@@ -1,4 +1,4 @@
-"""Declarative governance policy engine (scope merger + semantic & SQL AST checkpoints)."""
+"""Declarative governance policy engine (scope merger + semantic & SQL AST policy gates)."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ from oda_core.models import (
     GovernanceRule,
     MergeStrategy,
     PolicyAction,
-    PolicyCheckpoint,
     PolicyEvaluationResult,
+    PolicyStage,
     PolicyViolation,
     QueryExplainResult,
     RuleScope,
@@ -352,10 +352,10 @@ class DefaultPolicyEngine:
         time_range_days: int | None,
         policy: EffectivePolicy,
         *,
-        checkpoint: str = "PRE_SEMANTIC",
+        stage: str = "PRE_SEMANTIC",
     ) -> PolicyEvaluationResult:
         _ = query
-        cp = PolicyCheckpoint(checkpoint)
+        ps = PolicyStage(stage)
         violations: list[PolicyViolation] = []
         if (
             time_range_days is not None
@@ -367,7 +367,7 @@ class DefaultPolicyEngine:
                 PolicyViolation(
                     rule_id=policy.applied_rule_ids[-1] if policy.applied_rule_ids else "policy",
                     constraint_key="max_time_range_days",
-                    checkpoint=cp,
+                    stage=ps,
                     action=action,
                     message=(
                         f"MAX_TIME_RANGE_VIOLATION: 查询时间跨度约 {time_range_days} 天，"
@@ -415,7 +415,7 @@ class DefaultPolicyEngine:
             PolicyViolation(
                 rule_id="security_core",
                 constraint_key="security_core",
-                checkpoint=PolicyCheckpoint.POST_AST,
+                stage=PolicyStage.POST_AST,
                 action=PolicyAction.BLOCK,
                 message=msg,
             )
@@ -450,7 +450,7 @@ class DefaultPolicyEngine:
                 PolicyViolation(
                     rule_id="explain_guard",
                     constraint_key="max_estimated_rows",
-                    checkpoint=PolicyCheckpoint.POST_AST,
+                    stage=PolicyStage.POST_AST,
                     action=policy.actions.get("max_estimated_rows", PolicyAction.BLOCK),
                     message=(
                         f"MAX_ESTIMATED_ROWS_VIOLATION: 预估扫描 "
@@ -482,7 +482,7 @@ class DefaultPolicyEngine:
                 PolicyViolation(
                     rule_id=rule_tag,
                     constraint_key="forbid_select_star",
-                    checkpoint=PolicyCheckpoint.POST_AST,
+                    stage=PolicyStage.POST_AST,
                     action=policy.actions.get("forbid_select_star", PolicyAction.FEEDBACK_RETRY),
                     message="FORBID_SELECT_STAR: 禁止使用 SELECT *，请显式列出所需字段。",
                 )
@@ -493,7 +493,7 @@ class DefaultPolicyEngine:
                 PolicyViolation(
                     rule_id=rule_tag,
                     constraint_key="forbid_cartesian_join",
-                    checkpoint=PolicyCheckpoint.POST_AST,
+                    stage=PolicyStage.POST_AST,
                     action=policy.actions.get("forbid_cartesian_join", PolicyAction.BLOCK),
                     message="FORBID_CARTESIAN_JOIN: 禁止无 ON/USING 条件的笛卡尔积关联。",
                 )
@@ -512,7 +512,7 @@ class DefaultPolicyEngine:
                 PolicyViolation(
                     rule_id=rule_tag,
                     constraint_key="max_join_tables",
-                    checkpoint=PolicyCheckpoint.POST_AST,
+                    stage=PolicyStage.POST_AST,
                     action=policy.actions.get("max_join_tables", PolicyAction.FEEDBACK_RETRY),
                     message=(
                         f"MAX_JOIN_TABLES_VIOLATION: 关联了 {len(table_refs)} 张表，"
@@ -527,7 +527,7 @@ class DefaultPolicyEngine:
                 PolicyViolation(
                     rule_id=rule_tag,
                     constraint_key="max_subquery_depth",
-                    checkpoint=PolicyCheckpoint.POST_AST,
+                    stage=PolicyStage.POST_AST,
                     action=policy.actions.get("max_subquery_depth", PolicyAction.FEEDBACK_RETRY),
                     message=(
                         f"MAX_SUBQUERY_DEPTH_VIOLATION: 子查询/CTE 嵌套深度 {depth}，"
@@ -549,7 +549,7 @@ class DefaultPolicyEngine:
                     PolicyViolation(
                         rule_id=rule_tag,
                         constraint_key="require_partition_filter",
-                        checkpoint=PolicyCheckpoint.POST_AST,
+                        stage=PolicyStage.POST_AST,
                         action=policy.actions.get(
                             "require_partition_filter", PolicyAction.FEEDBACK_RETRY
                         ),
@@ -585,7 +585,7 @@ class DefaultPolicyEngine:
                 PolicyViolation(
                     rule_id=policy.applied_rule_ids[-1] if policy.applied_rule_ids else "policy",
                     constraint_key="max_limit",
-                    checkpoint=PolicyCheckpoint.POST_AST,
+                    stage=PolicyStage.POST_AST,
                     action=action,
                     message=f"MAX_LIMIT_VIOLATION: LIMIT {limit_val} 超过上限 {policy.max_limit}。",
                 )

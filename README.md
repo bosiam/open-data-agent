@@ -3,7 +3,7 @@
 中文文档 | [English](README_en.md)
 
 <p>
-  <img src="https://img.shields.io/badge/L1--L3%20Tests-79%2F79%20PASSED-2ea44f?style=flat" alt="Tests" />
+  <img src="https://img.shields.io/badge/L1--L3%20Tests-82%2F82%20PASSED-2ea44f?style=flat" alt="Tests" />
   <img src="https://img.shields.io/badge/Quant%20Eval-15%2F15%20%28100%25%29-2ea44f?style=flat" alt="Quant Eval" />
   <img src="https://img.shields.io/badge/Live%20Gemini%20Eval-8%2F8%20PASSED-0969da?style=flat" alt="Live Gemini Eval" />
   <img src="https://img.shields.io/badge/Blacklist%20Leak-0%25-2ea44f?style=flat" alt="Security" />
@@ -21,10 +21,10 @@
 | 核心难题 | 传统纯 LLM 方案的局限 | Open Data Agent 架构方案 |
 |---|---|---|
 | **口径一致性** | 每次自由生成 SQL，同一指标跨轮次容易口径漂移 | **双轨编译**：标准指标走确定性编译（0 幻觉），开放查数与 DDL/ETL 走 `tier_sql` + 方言提示 + L1 AST 护栏 |
-| **生产安全边界** | 依赖提示词软约束，存在误删表、越权查敏感列、无节制全表扫描风险 | **声明式规则引擎三段式检查点**（`governance_rules.yaml` + `PolicyEnginePort`）：全局天花板语义短路 → 表级/数据源级前置检查（配额 `specific_wins`、黑名单 `tighten_only`）→ AST 终检（禁删、禁 `SELECT *`、禁笛卡尔积、LIMIT 自动裁剪、1 次 `FEEDBACK_RETRY`） |
+| **生产安全边界** | 依赖提示词软约束，存在误删表、越权查敏感列、无节制全表扫描风险 | **声明式规则引擎三段式策略关卡**（`governance_rules.yaml` + `PolicyEnginePort`）：全局天花板语义短路 → 表级/数据源级前置校验（配额 `specific_wins`、黑名单 `tighten_only`）→ AST 终检（禁删、禁 `SELECT *`、禁笛卡尔积、LIMIT 自动裁剪、1 次 `FEEDBACK_RETRY`） |
 | **资产变更治理** | 问答直接写生产或缺乏分域审批职责分离 | **分阶段域审批 Loop（Fail-Fast + SoD）**：`metric_owner → data_eng_owner → bi_owner` 逐级过审，上游驳回即止 |
 | **全链路可观测** | 执行链路黑盒，路由、延迟与报错难以定位 | **全节点轨迹监控**：每轮输出 `[Trace <id>]` 路径与耗时，支持 `/trace` 可读时间线与 **Langfuse** 零侵入对接 |
-| **量化评测与防回归** | 缺乏客观评测指标与 Badcase 回归闭环 | **四层验证金字塔**：79 项 0-Token 确定性测试（全路径轨迹 + 策略引擎检查点 + AST 架构边界 + 跨行业域泛化）+ 15 项量化评测 + `BC-01`~`BC-05` 闭环 |
+| **量化评测与防回归** | 缺乏客观评测指标与 Badcase 回归闭环 | **四层验证金字塔**：82 项 0-Token 确定性测试（全路径轨迹 + 策略引擎关卡 + 状态机文档一致性门禁 + AST 架构边界 + 跨行业域泛化）+ 15 项量化评测 + `BC-01`~`BC-05` 闭环 |
 
 ---
 
@@ -76,7 +76,40 @@ Trace: trace_2233253b09 | Session: cli_69eb0aba | Steps: 5 | Total: 558.2 ms
 - **Lane 2（Path A 只读数据消费）**：标准查数 / **免 BI 内嵌 ECharts 图表** / **Spark·Flink·Hive·CK `sql_only` 直出**（免审批）
 - **Lane 3（Path B/C 生产资产变更）**：指标 / 建表 / 作业 / 公共 BI，按域分阶段审批（`staged` / `bundled` 可配）并自动衔接出数
 
-![Open Data Agent LangGraph StateGraph 执行流程图](docs/assets/stategraph-flow.svg)
+```mermaid
+flowchart TD
+    START(["START"]) --> intake["1. intake (Code 脱敏 + tier_fast 意图)"]
+    intake -->|blocked| blocked_refusal["14. blocked_refusal (0 DB 硬拦截)"]
+    intake -->|chitchat / anomaly| deliver_chitchat["2. deliver_chitchat (Lane 0)"]
+    intake -->|continue| query_enhance["3. query_enhance (指代消解 + Gate 1 全局天花板)"]
+    deliver_chitchat --> archive_memory["15. archive_memory (SQLite 落盘)"]
+    query_enhance -->|Gate 1 blocked| blocked_refusal
+    query_enhance -->|clarify| clarify["4. clarify (Human interrupt)"]
+    query_enhance -->|match| context_match["5. context_match (RRF 召回 + 黑名单剔除)"]
+    clarify --> context_match
+    context_match -->|blocked| blocked_refusal
+    context_match -->|meta_qa| deliver_meta_qa["6. deliver_meta_qa (Lane 1 元数据问答)"]
+    context_match -->|check| complexity_check["7. complexity_check (Gate 2 表级策略 + 路径规划)"]
+    deliver_meta_qa --> archive_memory
+    complexity_check -->|Gate 2 blocked| blocked_refusal
+    complexity_check -->|draft| compile_or_draft["8. compile_or_draft (双轨编译 / tier_sql)"]
+    compile_or_draft --> guardrails["9. guardrails (Gate 3 声明式 AST 策略引擎)"]
+    guardrails -->|blocked| blocked_refusal
+    guardrails -.->|FEEDBACK_RETRY <=1| compile_or_draft
+    guardrails -->|sql_only / 方言不兼容| deliver_sql_only["10. deliver_sql_only (Lane 2)"]
+    guardrails -->|execute| execute_and_deliver["11. execute_and_deliver (沙箱 + ECharts)"]
+    guardrails -->|Path B/C| release_gate["12. release_gate (域 Owner + SoD)"]
+    release_gate -->|approve| atomic_commit["13. atomic_commit (原子落盘)"]
+    release_gate -.->|reject / revise| compile_or_draft
+    release_gate -->|cancel| archive_memory
+    atomic_commit -.->|next_stage| compile_or_draft
+    atomic_commit -->|execute| execute_and_deliver
+    atomic_commit -->|archive| archive_memory
+    deliver_sql_only --> archive_memory
+    execute_and_deliver --> archive_memory
+    blocked_refusal --> archive_memory
+    archive_memory --> END(["END"])
+```
 
 ---
 
@@ -99,7 +132,7 @@ Trace: trace_2233253b09 | Session: cli_69eb0aba | Steps: 5 | Total: 558.2 ms
 cd open-data-agent
 uv sync --dev
 
-# 1. 运行 79 项 L1/L2/L3 自动化测试（含 12 个黄金用例、策略引擎检查点、全路径轨迹断言、跨行业泛化与 AST 架构边界）
+# 1. 运行 82 项 L1/L2/L3 自动化测试（含 12 个黄金用例、策略引擎关卡、状态机图一致性门禁、全路径轨迹与 AST 架构边界）
 uv run pytest -q
 
 # 2. 运行 15 项 Agent & Skill 量化评测并生成 Badcase 归因报告
@@ -143,7 +176,7 @@ uv run --with uvicorn python scripts/oda_cli.py serve --provider gemini
 ## 版本路线图
 
 - **`v0.1`（已完成）**：四包模块化单体、YAML 数据池 + SQLite 运行时持久化、LangGraph 编排、多方言 `sqlglot` 护栏、交互式 CLI 与 FastAPI 网关。
-- **`v0.2`（推进中）**：已完成全路径轨迹监控、内存向量 + BM25 RRF 混合检索、MySQL→ClickHouse 接入、`sql_only`、分阶段域审批、`META_QA`/`CHITCHAT`；后续推进**领域知识库、一致性维度字典、AST 语义编译器、声明式规则引擎检查点**与 Web 会话页内联图表渲染（详见 [06-mvp-roadmap.md](docs/06-mvp-roadmap.md)）。
+- **`v0.2`（推进中）**：已完成全路径轨迹监控、内存向量 + BM25 RRF 混合检索、MySQL→ClickHouse 接入、`sql_only`、分阶段域审批、`META_QA`/`CHITCHAT`、**声明式规则引擎三段式策略关卡（`governance_rules.yaml` + `PolicyEnginePort`）**；后续推进**领域知识库、一致性维度字典、AST 语义编译器**与 Web 会话页内联图表渲染（详见 [06-mvp-roadmap.md](docs/06-mvp-roadmap.md)）。
 - **`v0.3` / `v1.0`（规划中）**：生产级外部数仓/调度/BI 适配器、异动并行诊断子图（`Subgraph + Send`）、`SqlAlchemyHubRepository`（Postgres）+ Web 管理后台。
 
 ## 项目结构

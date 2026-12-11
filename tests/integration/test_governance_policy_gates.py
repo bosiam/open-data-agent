@@ -1,4 +1,4 @@
-"""L3 integration tests for 3-stage governance policy checkpoints (RC-06..RC-10)."""
+"""L3 integration tests for 3-stage governance policy gates (RC-06..RC-10)."""
 
 from __future__ import annotations
 
@@ -64,13 +64,13 @@ def _trace_nodes(result: dict[str, Any]) -> list[str]:
     return [span["node"] for span in result.get("execution_trace", [])]
 
 
-def test_rc06_checkpoint1_global_ceiling_and_local_override_passthrough(
+def test_rc06_gate1_global_ceiling_and_local_override_passthrough(
     seeded_env: tuple[Path, Path], tmp_path: Path
 ) -> None:
-    """RC-06: >730d short-circuits at Checkpoint 1; 730d DAU passes; 730d sales blocks at CP2."""
+    """RC-06: >730d short-circuits at Policy Gate 1; 730d DAU passes; 730d sales blocks at G2."""
     graph = _make_graph(seeded_env, tmp_path)
 
-    # 1. 5 years (1825d > dynamic ceiling 730d) -> Checkpoint 1 short-circuit before context_match
+    # 1. 5 years (1825d > dynamic ceiling 730d) -> Gate 1 short-circuit before context_match
     res_5y = _run(
         graph,
         {"session_id": "s_rc06_1", "user_id": "u1", "raw_query": "查最近 5 年销售额"},
@@ -92,7 +92,7 @@ def test_rc06_checkpoint1_global_ceiling_and_local_override_passthrough(
     assert res_2y_dau["sop_path"] != "BLOCKED"
     assert res_2y_dau["status"] == "completed"
 
-    # 3. 2 years sales (730d > global 365d, ads_product_sales_d has no override) -> CP2 block!
+    # 3. 2 years sales (730d > global 365d, ads_product_sales_d has no override) -> Gate 2 block!
     res_2y_sales = _run(
         graph,
         {"session_id": "s_rc06_3", "user_id": "u1", "raw_query": "查最近 2 年商品销售额"},
@@ -106,10 +106,10 @@ def test_rc06_checkpoint1_global_ceiling_and_local_override_passthrough(
     assert "compile_or_draft" not in nodes_2y_sales
 
 
-def test_rc07_checkpoint2_table_level_tightening_blocks_before_sql_gen(
+def test_rc07_gate2_table_level_tightening_blocks_before_sql_gen(
     seeded_env: tuple[Path, Path], tmp_path: Path
 ) -> None:
-    """RC-07: 182d orders query passes CP1 (<=730d) but blocks at CP2 (>90d table rule)."""
+    """RC-07: 182d orders query passes Gate 1 (<=730d) but blocks at Gate 2 (>90d table rule)."""
     graph = _make_graph(seeded_env, tmp_path)
     res = _run(
         graph,
@@ -147,7 +147,7 @@ def test_rc08_effective_policy_injected_into_sql_generate_prompt(
     assert "SELECT *" in prompt_text or "dt" in prompt_text
 
 
-def test_rc09_checkpoint3_feedback_retry_and_escalation_circuit_breaker(
+def test_rc09_gate3_feedback_retry_and_escalation_circuit_breaker(
     seeded_env: tuple[Path, Path], tmp_path: Path
 ) -> None:
     """RC-09: First SELECT * triggers 1x FEEDBACK_RETRY; 2nd consecutive violation -> BLOCK."""
@@ -190,7 +190,7 @@ def test_rc09_checkpoint3_feedback_retry_and_escalation_circuit_breaker(
 def test_rc10_self_heal_sql_cannot_bypass_policy_guardrails(
     seeded_env: tuple[Path, Path], tmp_path: Path
 ) -> None:
-    """RC-10: If execute_and_deliver self-heal outputs violating SQL, Checkpoint 3 blocks it."""
+    """RC-10: If execute_and_deliver self-heal outputs violating SQL, Policy Gate 3 blocks it."""
     # 1st SQL passes AST (valid syntax, has dt) but fails in SQLite (no such column: bad_col)
     # 2nd SQL (self-heal) tries to bypass policy with SELECT * (forbidden)
     spy_bypass = _SequenceSpyModel(

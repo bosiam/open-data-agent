@@ -262,7 +262,7 @@ class PolicyAction(StrEnum):
     WARN = "WARN"
 
 
-class PolicyCheckpoint(StrEnum):
+class PolicyStage(StrEnum):
     PRE_SEMANTIC = "PRE_SEMANTIC"
     PRE_TABLE = "PRE_TABLE"
     POST_AST = "POST_AST"
@@ -299,7 +299,7 @@ class EffectivePolicy(BaseModel):
 class PolicyViolation(BaseModel):
     rule_id: str
     constraint_key: str
-    checkpoint: PolicyCheckpoint
+    stage: PolicyStage
     action: PolicyAction
     message: str
     suggestion: str = ""

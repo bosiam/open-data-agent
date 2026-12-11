@@ -10,15 +10,58 @@
 
 | 分类 | 触发环节 | 具体拦截 / 审批项 | 裁决方 / 审批人 | 处理方式 |
 |---|---|---|---|---|
-| **一、系统自动门禁**<br>（Auto Guardrails） | `query_enhance` → `complexity_check` → `guardrails`（三段式检查点，共用 `governance_rules.yaml`） | 1. **Checkpoint 1 全局语义短路**：超动态全局天花板时间跨度直接阻断（0 召回/0 DB）；<br>2. **Checkpoint 2 表/源级前置检查**：按 `global → domain → role → datasource → table` 合并生效策略（配额与只读从库豁免走 `specific_wins`，黑名单表/L4 敏感列走 `tighten_only`），并将生效配额注入 `sql_generate*.md`；<br>3. **Checkpoint 3 后置 AST 终检**：`DefaultPolicyEngine` + `SqlglotValidator` 校验禁删、黑名单、禁 `SELECT *`、禁无 `ON` 笛卡尔积、最大关联表数、子查询深度、必填分区列及 LIMIT 上限（含自愈复检）。 | **声明式规则引擎自动裁决**<br>（`PolicyEnginePort`，零人工打扰） | 按动作级别执行：`AUTO_REWRITE`（自动补齐/裁剪 LIMIT 并附 `WARN`）、`FEEDBACK_RETRY`（回流 `compile_or_draft` 自动重写 1 次，再违规升级 `BLOCK`）、`BLOCK`（硬拦截写审计） |
+| **一、系统自动门禁**<br>（Auto Guardrails） | `query_enhance` → `complexity_check` → `guardrails`（三段式策略关卡，共用 `governance_rules.yaml`） | 1. **Policy Gate 1 全局语义短路**：超动态全局天花板时间跨度直接阻断（0 召回/0 DB）；<br>2. **Policy Gate 2 表/源级前置校验**：按 `global → domain → role → datasource → table` 合并生效策略（配额与只读从库豁免走 `specific_wins`，黑名单表/L4 敏感列走 `tighten_only`），并将生效配额注入 `sql_generate*.md`；<br>3. **Policy Gate 3 后置 AST 终检**：`DefaultPolicyEngine` + `SqlglotValidator` 校验禁删、黑名单、禁 `SELECT *`、禁无 `ON` 笛卡尔积、最大关联表数、子查询深度、必填分区列及 LIMIT 上限（含自愈复检）。 | **声明式规则引擎自动裁决**<br>（`PolicyEnginePort`，零人工打扰） | 按动作级别执行：`AUTO_REWRITE`（自动补齐/裁剪 LIMIT 并附 `WARN`）、`FEEDBACK_RETRY`（回流 `compile_or_draft` 自动重写 1 次，再违规升级 `BLOCK`）、`BLOCK`（硬拦截写审计） |
 | **二、同步对话介入**<br>（Sync `interrupt`） | `clarify` / `context_match` | 1. **严重歧义澄清**：核心指标/时间缺失且无个人偏好默认值；<br>2. **口径冲突确认**：个人非标习惯偏离组织标准口径。 | **需求提问人本人** | 对话态同步 `interrupt()` 追问，用户补充后立即继续 |
 | **三、异步发布门禁**<br>（Domain Approval Gate / `Release Bundle`） | `domain_approval_gate`（仅路径 B/C 及公共 BI 发布；路径 A 查数/内嵌图表免审） | 支持 **`staged`（企业分域默认）** 与 **`bundled`（小团队可选）** 两种模式：<br>• **Stage ① 指标域**：新指标口径注册（路径 C）；<br>• **Stage ② 数仓/任务域**：物理建表 DDL、异构数据接入（`IngestionPort`）与批/流/调度作业上线；<br>• **Stage ③ 发布出口域**：公开 BI 看板分享、对外指标 API、标签/特征组生产上线。 | **对应域 Owner / 审批人**（`metric_owner` / `data_eng_owner` / `bi_owner`，经 `ApprovalPort` 路由；**绝不由提问用户充当裁判**） | 异步 `interrupt()` 挂起释放 Worker；上游驳回立即 Fail-Fast 局部重修或终止，不触发下游；通过后落地当前阶段并推进下一阶段 |
+
+### 4.1.1 声明式规则引擎实现原理与三段式策略关卡（Policy Gates）
+
+> 完整 Schema、SPI 契约与 `RC-01`–`RC-10` 验收基线见 [specs/v0.2-governance-policy-engine.md](specs/v0.2-governance-policy-engine.md)，核心实现位于 `packages/oda-core/src/oda_core/policy.py`。
+
+系统所有查询治理配额与黑名单统一声明在单点配置文件 `data_pool/governance_rules.yaml` 中，由 `PolicyEnginePort`（默认实现 `DefaultPolicyEngine`）按 **`global (0) < domain (1) < role (2) < datasource (3) < table (4)`** 的作用域优先级确定性合并为强类型 `EffectivePolicy`：
+- **配额与查询风格（`specific_wins`，局部优先）**：支持大明细表收紧（如 `trade.dwd_trade_orders_d` 限 90 天 + 必填 `dt`）、轻量汇总表放宽（如 `traffic.ads_traffic_dau_d` 放宽至 730 天），以及针对特定 OLTP 只读从库显式解除 `forbid_oltp_direct_query` 并叠加极严配额（1 天 / 50 行 / 禁 JOIN）。
+- **硬安全底线（`tighten_only`，只紧不松）**：`blocked_table_patterns`（如 `ods_raw.*`）与 `blocked_column_patterns`（如 `*.phone`, `*.id_card`）在合并时恒取并集，任何局部配置均不可放宽全局底线；`HubRepository.list_blacklists()` 直接从中派生，消除多份安全配置分裂。
+
+为在「最早时机拦截无效请求（Fail-Fast）」与「最晚时机确定性兜底（零漏检）」之间取得平衡，同一份 `governance_rules.yaml` 驱动主链路上的 **3 道策略关卡（`PolicyStage`）**：
+
+| 策略关卡 | 挂载节点 | 此时已具备的上下文 | 校验与处理逻辑 | 收益与裁决动作 |
+|---|---|---|---|---|
+| **Policy Gate 1**<br>`PRE_SEMANTIC`（全局语义短路） | `query_enhance` 之后、`context_match` 之前 | 经 LLM 归一后的 `canonical_query`、`requested_time_range_days`、用户角色 `user_role` | 静态扫描已启用规则计算动态天花板 `ceiling = max(全局上限, 所有局部规则最大上限)`；若请求跨度 `> ceiling`（例如全局 365 天、特例表 730 天，用户查「最近 5 年」），直接拦截 | **0 召回、0 SQL 生成、0 DB 触达**，直接 `BLOCK` 路由至 `blocked_refusal`；同时不误杀合法特例表（如 2 年 DAU） |
+| **Policy Gate 2**<br>`PRE_TABLE`（表/源级前置校验） | `complexity_check`（`context_match` 召回目标表与数据源之后） | 命中的 `recalled_tables`、`domain`、`datasource_id`、`requested_time_range_days` | 合并该表/源生效的 `EffectivePolicy`：① 校验 `forbid_oltp_direct_query`（默认拦未豁免的 OLTP 主库）；② 校验表级 `max_time_range_days`（如订单明细表查半年 > 90 天）；③ 通过后把生效配额格式化注入 `sql_generate*.md` | 在调用 `tier_sql` 之前阻断表级违规（`BLOCK`）；通过则事前告知 LLM 配额，大幅降低后续重试率 |
+| **Policy Gate 3**<br>`POST_AST`（后置 AST 确定性终检） | `guardrails`（以及 `execute_and_deliver` SQL 报错自愈复检） | 真实生成的 `draft_sql` / `draft_ddl`、目标方言、SQL 实际引用的表集合 | 按 SQL 实际引用表加载 `EffectivePolicy`，经 `SqlglotValidator` + `sqlglot` AST 校验禁删、黑名单、禁 `SELECT *`（豁免 `COUNT(*)`）、禁无 `ON` 笛卡尔积、最大关联表数（排除 CTE）、子查询嵌套深度、必填分区列与 LIMIT 上限 | `AUTO_REWRITE`（自动补齐/裁剪 LIMIT 并附 `WARN`）、`FEEDBACK_RETRY`（带违规原因回流 `compile_or_draft` 自动重写 **1 次**，再违规则升级 `BLOCK`）、`BLOCK`（硬拦截写审计）；自愈路径同样受检防旁路 |
+
+#### 架构选型说明（为何不采用通用表达式求值）
+1. **三层正交分工**：开放自然语言中的模糊时间交由 `query_enhance` LLM 归一为绝对日期，再由代码算天数硬对比；SQL 生成期通过 Prompt 注入配额做事前引导（减少返工）；最终安全裁决与 LIMIT 改写完全交给 `sqlglot` AST（< 1ms、0 Token、100% 确定性，杜绝 LLM 解析 SQL 的概率漏检）。
+2. **可推理与可合并**：结构化字段支持静态反推 Policy Gate 1 动态天花板、支持确定性 `specific_wins`/`tighten_only` 合并，并可直接拼装成 LLM 可读的 Prompt 配额约束；而黑盒表达式字符串无法反推天花板或自动转译给 LLM。
+3. **平滑演进预留**：未来若需支持跨部门/时段/扫描行数的多维动态组合规则，只需将 `sqlglot` 抽取的标准化事实（`QueryFacts`）与 `UserContext` 喂给基于 `PolicyEnginePort` SPI 扩展的 `CEL`（Google Common Expression Language）或 `OPA/Rego` 适配器，上游 `graph.py` 零改动。
 
 ---
 
 ## 4.2 分阶段异步审批挂起与恢复时序图（支持 `staged` / `bundled` 策略与 SoD）
 
-![分阶段异步审批挂起与恢复时序图](assets/approval-sequence.svg)
+```mermaid
+sequenceDiagram
+    participant User as 提问人 (User)
+    participant Graph as LangGraph (StateGraph)
+    participant Hub as oda-hub (Release Workbench)
+    participant Owner as 域审批人 (Admin / Owner)
+
+    User->>Graph: 提交 Path B/C 需求 (新建指标 / 加工表 / 公开 BI)
+    Graph->>Graph: compile_or_draft -> guardrails (Gate 3 AST 校验)
+    Graph->>Hub: submit_release_bundle(stage, applicant_id)
+    Graph-->>User: interrupt() 挂起并持久化 Checkpoint (释放 Worker)
+
+    Owner->>Hub: decide_release(bundle_id, approver_id, decision)
+    Hub->>Hub: 校验角色 (Admin) 与 SoD (approver_id != applicant_id)
+    alt 审批通过 (approve)
+        Hub-->>Graph: Command(resume={decision: approve})
+        Graph->>Hub: atomic_commit (晋升指标 / 落盘作业血缘 / 发布 BI)
+        Graph-->>User: 推进下一阶段或返回最终交付结果
+    else 审批驳回 (reject)
+        Hub-->>Graph: Command(resume={decision: reject, comment})
+        Graph->>Graph: 记录 Badcase 并回流 compile_or_draft 局部重修 (超上限则终止归档)
+    end
+```
 
 ---
 
