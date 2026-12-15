@@ -33,6 +33,9 @@
 
 ## 6.3 下一版本 TODO 清单（v0.2 语义层与知识库升级）
 
+- [ ] **直接资源操作与业务正则退场（`METRIC_CREATE` / `TABLE_CREATE`）**（Spec v1.4 已定稿，见 [v0.2-asset-mutation-and-regex-retirement.md](specs/v0.2-asset-mutation-and-regex-retirement.md)）
+  - 淘汰 8 处业务语义正则，收口 `OFFLINE_INTENT_KEYWORDS` 与 `AllowedStatement` 正向白名单（`SELECT` / `CREATE_TABLE` / `EXPRESSION`），打通纯新增指标与 OLAP 自定义建表审批闭环、OLTP 建表硬拦截。
+  - 后续独立小切片：**OLAP 安全加列（`TABLE_ALTER` + `AllowedStatement.ALTER_TABLE_ADD`）**，仅开放 `ADD COLUMN` / 列注释修改并增量更新 `CatalogPhysicalMirror.columns`，继续硬拦截 `DROP COLUMN` / `RENAME` / `MODIFY TYPE`。
 - [ ] **领域知识库模块（`data_pool/knowledge/`）**
   - 维护版本化知识资产：`sql_examples.yaml`（Few-Shot 黄金 SQL 范例）、`business_docs.yaml`（业务口径/避坑/大促说明）、`dashboards.yaml`（BI/Tableau 看板与底表口径映射，打通已预留的 `existing_dashboards`）。
   - 复用 `oda-hub` 现有 `HybridRrfRetriever`（内存向量 + BM25 RRF，兼容 `VectorIndexPort`）在 `recall_context()` 中按需召回 Top-K 知识片段。

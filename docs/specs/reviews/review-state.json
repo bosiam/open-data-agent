@@ -1,0 +1,35 @@
+{
+  "spec_path": "/home/iforgot985/bigdata-agent/agent-platform/open-data-agent/docs/specs/v0.2-asset-mutation-and-regex-retirement.md",
+  "status": "ESCALATED_TO_HUMAN",
+  "round": 3,
+  "max_rounds": 3,
+  "sessions": {
+    "doubao_session_id": "38460431701770754",
+    "codebuddy_session_id": "01a278e8-15b0-7960-a199-ddf8d56ca54b"
+  },
+  "history": [
+    {
+      "round": 1,
+      "doubao_verdict": "CHANGES_REQUESTED",
+      "codebuddy_verdict": "CHANGES_REQUESTED",
+      "doubao_review_path": "/home/iforgot985/bigdata-agent/agent-platform/open-data-agent/docs/specs/reviews/round-1-doubao.md",
+      "codebuddy_review_path": "/home/iforgot985/bigdata-agent/agent-platform/open-data-agent/docs/specs/reviews/round-1-codebuddy.md"
+    },
+    {
+      "round": 2,
+      "doubao_verdict": "CHANGES_REQUESTED",
+      "doubao_blocking_count": 2,
+      "codebuddy_verdict": "CHANGES_REQUESTED",
+      "codebuddy_blocking_count": 2,
+      "timestamp": "2026-12-15T17:48:02+08:00"
+    },
+    {
+      "round": 3,
+      "doubao_verdict": "CHANGES_REQUESTED",
+      "doubao_blocking_count": 2,
+      "codebuddy_verdict": "CHANGES_REQUESTED",
+      "codebuddy_blocking_count": 2,
+      "timestamp": "2026-12-15T17:52:39+08:00"
+    }
+  ]
+}
