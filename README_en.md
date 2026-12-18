@@ -163,13 +163,13 @@ uv run --with uvicorn python scripts/oda_cli.py serve --provider gemini
 
 ## Verification Baseline
 
-| Test Layer | Scope | Result |
+| Test Layer | Scope | Reproducible Command |
 |---|---|---|
-| **L1 Unit** | Fernet encryption & masking, No-Delete SQL AST + positive statement allowlist (`SELECT` / `CREATE_TABLE` / `EXPRESSION` + `ColumnDef` sensitive columns), Blacklist, MySQL→CK DDL, per-tier model routing, prompt templates, behavioral `IntentType` routing, `SpyChatModel` (`tier_fast` JSON, `meta_qa`, `chitchat` & `CANNOT_ANSWER`), default catalog & engine-dialect guard, declarative policy engine, cross-domain logistics generalization, state-machine doc-sync & AST regex allowlist gates | ✅ **31/31 PASSED** (0 tokens) |
-| **L2 SPI Contract** | `YamlFileHubRepository` dual-table isolation & `drift_warning`, No-Delete, insert-only idempotent metric promotion, SoD, `HybridRrfRetriever` (Vector+BM25 RRF), `SkillRegistryPort`, `OdaMcpServer` | ✅ **14/14 PASSED** (0 tokens) |
-| **L3 Graph & API** | All **12 Golden Cases (`GC-01`–`GC-12`)** (with full-path trajectories & 7-day `SUM(dau)` numeric assertions) + `META_QA` / `CHITCHAT` + `METRIC_CREATE` / `TABLE_CREATE` approval flows & OLTP DDL block + MySQL→CK + Spark/Flink/Hive `sql_only` + staged loop + inline ECharts + FastAPI `/api/admin/traces` | ✅ **53/53 PASSED** (0 tokens) |
-| **Quantitative Eval** | `Context Recall@K` (100%, 0 leaks), SQL/Route Accuracy (100%), Guardrail Recall (100%), Skill Routing (100%) + Badcase Log ([eval-report.md](docs/engineering/eval-report.md)) | ✅ **15/15 PASSED** (0 tokens) |
-| **L4 Live LLM Eval** | Live **`gemini-3.5-flash-lite`**: open-ended CN/EN queries, metric-filtered details, multi-turn follow-up, guardrails, SoD | ✅ **8/8 PASSED** |
+| **L1 Unit** | Fernet encryption & masking, No-Delete SQL AST + positive statement allowlist (`SELECT` / `CREATE_TABLE` / `EXPRESSION` + `ColumnDef` sensitive columns), Blacklist, MySQL→CK DDL, per-tier model routing, prompt templates, behavioral `IntentType` routing, `SpyChatModel` (`tier_fast` JSON, `meta_qa`, `chitchat` & `CANNOT_ANSWER`), default catalog & engine-dialect guard, declarative policy engine, cross-domain logistics generalization, state-machine doc-sync, file-size ceiling & AST regex allowlist gates | `uv run pytest tests/unit -q` (0 tokens) |
+| **L2 SPI Contract** | `YamlFileHubRepository` dual-table isolation & `drift_warning`, No-Delete, insert-only idempotent metric promotion, SoD, `HybridRrfRetriever` (Vector+BM25 RRF), `SkillRegistryPort`, `OdaMcpServer` | `uv run pytest tests/contract -q` (0 tokens) |
+| **L3 Graph & API** | All **12 Golden Cases (`GC-01`–`GC-12`)** (with full-path trajectories & 7-day `SUM(dau)` numeric assertions) + `META_QA` / `CHITCHAT` + `METRIC_CREATE` / `TABLE_CREATE` approval flows & OLTP DDL block + MySQL→CK + Spark/Flink/Hive `sql_only` + staged loop + inline ECharts + FastAPI `/api/admin/traces` | `uv run pytest tests/integration -q` (0 tokens) |
+| **Quantitative Eval** | `Context Recall@K` (100%, 0 leaks), SQL/Route Accuracy (100%), Guardrail Recall (100%), Skill Routing (100%) + Badcase Log ([eval-report.md](docs/engineering/eval-report.md)) | `uv run python tests/evals/run_quant_eval.py` (0 tokens) |
+| **L4 Live LLM Eval** | Live **`gemini-3.5-flash-lite`**: open-ended CN/EN queries, metric-filtered details, multi-turn follow-up, guardrails, SoD | `uv run python tests/evals/run_live_eval.py` |
 
 ---
 

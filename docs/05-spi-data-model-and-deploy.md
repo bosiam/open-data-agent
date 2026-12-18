@@ -122,7 +122,6 @@ stateDiagram-v2
 open-data-agent/
 ├── .github/workflows/ci.yml           # GitHub Actions CI（ruff + mypy + L1/L2/L3 零 Token 测试）
 ├── AGENTS.md / AGENTS_zh.md           # 仓库协作与门禁约定（面向 AI 编程工具，中英同步）
-├── features.json                      # 单切片进度表（跨会话交班防失忆）
 ├── LICENSE                            # Apache-2.0
 ├── README.md / README_en.md           # 中文主文档 / 英文文档
 ├── CONTRIBUTING.md / SECURITY.md      # 贡献与自定义 Adapter 指南 / 安全漏洞披露策略
@@ -133,7 +132,8 @@ open-data-agent/
 ├── scripts/
 │   ├── seed_demo_warehouse.py         # 一键生成内置电商 Demo SQLite 数仓（3 分钟 Quickstart）
 │   ├── oda_cli.py                     # 交互式 CLI（chat / serve / trace）、/trace 与代理支持
-│   └── oda_mcp_server.py              # 轻量 stdio MCP Server（JSON-RPC 2.0）
+│   ├── oda_mcp_server.py              # 轻量 stdio MCP Server（JSON-RPC 2.0）
+│   └── checks/                        # 自定义仓库/提交门禁（run_all.py 统一入口 + check_*.py）
 ├── docs/
 │   ├── assets/                        # 架构/流程图（SVG）与场景演示录屏（GIF）
 │   ├── engineering/                   # eval-report.md（量化评测与 Badcase）& harness-changelog.md
