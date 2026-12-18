@@ -643,3 +643,155 @@ def test_llm_json_sql_only_dialect_guard_and_default_datasource(
     assert out["target_dialect"] == "spark"
     assert not out.get("query_result")
     assert "deliver_sql_only" in [s["node"] for s in out.get("execution_trace", [])]
+
+
+class _RaisingModel:
+    def __init__(self, exc: Exception) -> None:
+        self._exc = exc
+        self.calls: int = 0
+
+    def invoke(self, _messages: list[Any]) -> Any:
+        self.calls += 1
+        raise self._exc
+
+
+def test_online_llm_failure_paths_degrade_gracefully_without_crashing(tmp_path: Path) -> None:
+    """P1 negative tests: tier_fast timeout, tier_sql malformed JSON, and tier_sql DDL timeout."""
+    # 1. tier_fast TimeoutError -> falls back cleanly to offline_classify_intent
+    timeout_fast = _RaisingModel(TimeoutError("upstream LLM timeout"))
+    agent_fast = _build_minimal_agent(tmp_path / "t1", tier_models={"tier_fast": timeout_fast})
+    cls = agent_fast._classify_intent("在 ClickHouse 创建表 ads_x，字段 dt String")
+    assert timeout_fast.calls == 1
+    assert cls.intent == IntentType.TABLE_CREATE.value
+    assert cls.target_dialect == "clickhouse"
+
+    # 2. tier_sql returns malformed JSON on metric draft -> falls back to deterministic spec
+    bad_metric_llm = SpyChatModel("{not valid json!!!")
+    agent_metric = _build_minimal_agent(
+        tmp_path / "t2", tier_models={"tier_sql": bad_metric_llm}
+    )
+    spec = agent_metric._draft_metric_spec(
+        {
+            "canonical_query": "新增指标客单价，定义是 SUM(pay_amount)/COUNT(order_id)",
+            "domain": "trade",
+        },
+        tables=[{"urn": "sqlite.trade.dwd_trade_orders_d", "columns": [{"name": "pay_amount"}]}],
+        feedback="",
+    )
+    assert len(bad_metric_llm.calls) == 1
+    assert spec.metric_id
+    assert "SUM(pay_amount)" in spec.expression_sql
+
+    # 3. tier_sql TimeoutError on DDL generation -> falls back to deterministic CREATE TABLE
+    timeout_ddl = _RaisingModel(TimeoutError("ddl LLM timeout"))
+    agent_ddl = _build_minimal_agent(tmp_path / "t3", tier_models={"tier_sql": timeout_ddl})
+    ddl = agent_ddl._draft_table_create_ddl(
+        {"canonical_query": "在 ClickHouse 创建表 ads_ret_d，字段 dt String, uid String"},
+        tables=[],
+        dialect="clickhouse",
+        feedback="",
+    )
+    assert timeout_ddl.calls == 1
+    assert "CREATE TABLE" in ddl.upper()
+    assert "ads_ret_d" in ddl
+
+    # 4. llm_helpers.py SQL/rewrite/synthesize helpers return None safely on LLM error
+    timeout_all = _RaisingModel(TimeoutError("llm helper timeout"))
+    agent_all = _build_minimal_agent(
+        tmp_path / "t4",
+        tier_models={
+            "tier_fast": timeout_all,
+            "tier_sql": timeout_all,
+            "tier_reasoning": timeout_all,
+        },
+    )
+    base_state: dict[str, Any] = {
+        "session_id": "s_err",
+        "raw_query": "查昨天 DAU",
+        "canonical_query": "查昨天 DAU",
+        "draft_sql": "SELECT 1",
+    }
+    assert agent_all._generate_sql_with_llm(base_state) is None
+    assert (
+        agent_all._rewrite_followup_with_llm(
+            "那华东呢",
+            [{"turn_index": 1, "canonical_query": "查华南 DAU", "key_numeric_result": "100"}],
+        )
+        is None
+    )
+    assert agent_all._synthesize_chitchat_with_llm(base_state) is None
+    assert agent_all._synthesize_meta_qa_with_llm("有哪些表", "Tables: none") is None
+    assert agent_all._synthesize_answer_with_llm(base_state, [{"a": 1}], 1) is None
+
+
+def test_routing_pure_functions_all_branches() -> None:
+    """Direct table-driven unit tests for all 7 pure conditional-edge routers in routing.py."""
+    from oda_agent.routing import (
+        route_after_commit,
+        route_after_complexity,
+        route_after_enhance,
+        route_after_guardrails,
+        route_after_intake,
+        route_after_match,
+        route_after_release_gate,
+    )
+
+    assert route_after_intake({"blocked_reason": "X"}) == "blocked"
+    assert route_after_intake({"intent": "chitchat"}) == "chitchat"
+    assert route_after_intake({"intent": "anomaly_diagnosis"}) == "chitchat"
+    assert route_after_intake({"intent": "data_query"}) == "continue"
+
+    assert (
+        route_after_enhance({"blocked_reason": "X"}, has_fast_llm=True, user_prefs={}) == "blocked"
+    )
+    assert (
+        route_after_enhance({"needs_clarification": True}, has_fast_llm=True, user_prefs={})
+        == "clarify"
+    )
+    assert (
+        route_after_enhance(
+            {"canonical_query": "新客复购率怎么算"}, has_fast_llm=False, user_prefs={}
+        )
+        == "clarify"
+    )
+    assert (
+        route_after_enhance(
+            {"canonical_query": "查昨天 DAU"}, has_fast_llm=False, user_prefs={}
+        )
+        == "match"
+    )
+
+    assert route_after_match({"blocked_reason": "X"}) == "blocked"
+    assert route_after_match({"intent": "meta_qa"}) == "meta_qa"
+    assert route_after_match({"intent": "data_query"}) == "check"
+
+    assert route_after_complexity({"blocked_reason": "X"}) == "blocked"
+    assert route_after_complexity({}) == "draft"
+
+    assert route_after_guardrails({"blocked_reason": "X"}) == "blocked"
+    assert route_after_guardrails({"guardrail_retry_pending": True}) == "retry"
+    assert route_after_guardrails({"sql_only": True, "sop_path": "PATH_A"}) == "sql_only"
+    assert route_after_guardrails({"sop_path": "PATH_B"}) == "release_gate"
+    assert route_after_guardrails({"sop_path": "PATH_C"}) == "release_gate"
+    assert (
+        route_after_guardrails(
+            {"sop_path": "PATH_A", "target_dialect": "spark"},
+            supported_dialects={"sqlite"},
+        )
+        == "sql_only"
+    )
+    assert (
+        route_after_guardrails(
+            {"sop_path": "PATH_A", "target_dialect": "sqlite"},
+            supported_dialects={"sqlite"},
+        )
+        == "execute"
+    )
+
+    assert route_after_release_gate({"status": "approved"}) == "commit"
+    assert route_after_release_gate({"status": "cancelled"}) == "cancel"
+    assert route_after_release_gate({"status": "revising"}) == "revise"
+
+    assert route_after_commit({"approval_mode": "staged", "current_stage": "bi"}) == "next_stage"
+    assert route_after_commit({"approval_mode": "staged", "draft_sql": "SELECT 1"}) == "execute"
+    assert route_after_commit({"approval_mode": "bundled"}) == "archive"

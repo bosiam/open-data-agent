@@ -16,10 +16,22 @@ ROOT = Path(__file__).resolve().parents[2]
 PACKAGES_DIR = ROOT / "packages"
 
 MAX_FILE_LINES_DEFAULT = 700
-# TODO(P0): Tighten graph.py ceiling to 300 lines after modular decomposition
-GRANDFATHERED_FILE_LINE_LIMITS: dict[str, int] = {
-    "packages/oda-agent/src/oda_agent/graph.py": 2500,
+# Assembly shell graph.py is strictly capped at 300 lines after P0 modular decomposition
+FILE_LINE_LIMIT_OVERRIDES: dict[str, int] = {
+    "packages/oda-agent/src/oda_agent/graph.py": 300,
 }
+
+OFFLINE_ONLY_SYMBOLS: frozenset[str] = frozenset(
+    {
+        "_SQL_ONLY_RE",
+        "_INLINE_CHART_RE",
+        "_BI_DASHBOARD_RE",
+        "_CHITCHAT_RE",
+        "_META_QA_RE",
+        "_META_QA_EXCLUDE_RE",
+        "OFFLINE_INTENT_KEYWORDS",
+    }
+)
 
 FORBIDDEN_IN_CORE = {
     "fastapi",
@@ -93,11 +105,37 @@ def test_package_python_file_line_ceilings() -> None:
     violations: list[str] = []
     for py_file in _iter_py_files(PACKAGES_DIR):
         rel = py_file.relative_to(ROOT).as_posix()
-        limit = GRANDFATHERED_FILE_LINE_LIMITS.get(rel, MAX_FILE_LINES_DEFAULT)
+        limit = FILE_LINE_LIMIT_OVERRIDES.get(rel, MAX_FILE_LINES_DEFAULT)
         line_count = len(py_file.read_text(encoding="utf-8").splitlines())
         if line_count > limit:
             violations.append(f"{rel}: {line_count} lines > ceiling {limit}")
     assert not violations, "FILE_SIZE_VIOLATION:\n" + "\n".join(violations)
+
+
+def test_offline_fallback_regexes_isolated_in_offline_fallback_module() -> None:
+    """P1 gate: B-class offline regexes & OFFLINE_INTENT_KEYWORDS live ONLY in offline_fallback."""
+    agent_src = PACKAGES_DIR / "oda-agent" / "src" / "oda_agent"
+    violations: list[str] = []
+    for py_file in _iter_py_files(agent_src):
+        if py_file.name == "offline_fallback.py":
+            continue
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id in OFFLINE_ONLY_SYMBOLS:
+                        violations.append(
+                            f"{py_file.relative_to(ROOT)}:{node.lineno} defines {target.id}"
+                        )
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id in OFFLINE_ONLY_SYMBOLS
+            ):
+                violations.append(
+                    f"{py_file.relative_to(ROOT)}:{node.lineno} defines {node.target.id}"
+                )
+    assert not violations, "OFFLINE_FALLBACK_LEAK:\n" + "\n".join(violations)
 
 
 def test_commit_hygiene_checker_why_and_gate_skip() -> None:

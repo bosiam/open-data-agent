@@ -138,15 +138,17 @@ def test_am05_ast_regex_allowlist_across_all_packages() -> None:
         tree = ast.parse(source, filename=rel)
 
         for node in ast.walk(tree):
-            if isinstance(node, ast.Assign):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                val = node.value
                 if (
-                    isinstance(node.value, ast.Call)
-                    and isinstance(node.value.func, ast.Attribute)
-                    and isinstance(node.value.func.value, ast.Name)
-                    and node.value.func.value.id == "re"
-                    and node.value.func.attr == "compile"
+                    isinstance(val, ast.Call)
+                    and isinstance(val.func, ast.Attribute)
+                    and isinstance(val.func.value, ast.Name)
+                    and val.func.value.id == "re"
+                    and val.func.attr == "compile"
                 ):
-                    for target in node.targets:
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for target in targets:
                         if isinstance(target, ast.Name):
                             if target.id in RETIRED_REGEX_VARS:
                                 violations.append(f"{rel}:{node.lineno} retired regex {target.id}")
