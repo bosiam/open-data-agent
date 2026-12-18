@@ -9,10 +9,17 @@ Pushes architectural invariants down from prose docs into deterministic CI failu
 from __future__ import annotations
 
 import ast
+import importlib.util
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGES_DIR = ROOT / "packages"
+
+MAX_FILE_LINES_DEFAULT = 700
+# TODO(P0): Tighten graph.py ceiling to 300 lines after modular decomposition
+GRANDFATHERED_FILE_LINE_LIMITS: dict[str, int] = {
+    "packages/oda-agent/src/oda_agent/graph.py": 2500,
+}
 
 FORBIDDEN_IN_CORE = {
     "fastapi",
@@ -79,3 +86,46 @@ def test_no_physical_delete_routes_registered() -> None:
                     f"NO_DELETE_VIOLATION: Physical DELETE route found in "
                     f"{py_file.relative_to(ROOT)}:{node.lineno}. Use soft-disable/archive."
                 )
+
+
+def test_package_python_file_line_ceilings() -> None:
+    """Enforce physical line ceiling across packages/**/*.py to prevent new God Objects."""
+    violations: list[str] = []
+    for py_file in _iter_py_files(PACKAGES_DIR):
+        rel = py_file.relative_to(ROOT).as_posix()
+        limit = GRANDFATHERED_FILE_LINE_LIMITS.get(rel, MAX_FILE_LINES_DEFAULT)
+        line_count = len(py_file.read_text(encoding="utf-8").splitlines())
+        if line_count > limit:
+            violations.append(f"{rel}: {line_count} lines > ceiling {limit}")
+    assert not violations, "FILE_SIZE_VIOLATION:\n" + "\n".join(violations)
+
+
+def test_commit_hygiene_checker_why_and_gate_skip() -> None:
+    """Verify scripts/checks/check_commit_hygiene.py enforces Why:, gate-skip:, and >400 warn."""
+    script_path = ROOT / "scripts" / "checks" / "check_commit_hygiene.py"
+    spec = importlib.util.spec_from_file_location("check_commit_hygiene", script_path)
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    ok_good, errs_good, warns_good = mod.evaluate_commit_hygiene(
+        "feat(core): add rule\n\nWhy: close security gap", core_changed_lines=120
+    )
+    assert ok_good
+    assert errs_good == []
+    assert warns_good == []
+
+    ok_bad, errs_bad, _ = mod.evaluate_commit_hygiene(
+        "fix: quick patch without rationale", core_changed_lines=50
+    )
+    assert not ok_bad
+    assert any("MISSING_WHY" in e for e in errs_bad)
+
+    ok_skip, errs_skip, warns_skip = mod.evaluate_commit_hygiene(
+        "hotfix: urgent prod patch\n\ngate-skip: emergency incident", core_changed_lines=450
+    )
+    assert ok_skip
+    assert errs_skip == []
+    assert any("AUDITED_BYPASS" in w for w in warns_skip)
+    assert any("LARGE_CORE_SLICE" in w for w in warns_skip)
