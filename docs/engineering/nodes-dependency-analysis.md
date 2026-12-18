@@ -1,29 +1,29 @@
 # LangGraph 15 节点依赖、状态读写与测试难度矩阵
 
-> **用途**：精确记录 `packages/oda-agent/src/oda_agent/graph.py` 中全部 **15 个图节点** 与 `AgentState` 的读写契约、外部 Port/LLM/Prompt 依赖及测试策略，用于防止「上游写了字段、下游未消费」的生产-消费断链，并指导新增节点与重构。
+> **用途**：精确记录 `packages/oda-agent/src/oda_agent/`（装配壳 `graph.py` + `nodes/*` + `state.py` + `routing.py` + `offline_fallback.py`）中全部 **15 个图节点** 与 `AgentState` 的读写契约、外部 Port/LLM/Prompt 依赖及测试策略，用于防止「上游写了字段、下游未消费」的生产-消费断链，并指导新增节点与重构。
 > **同步基线**：`OpenDataAgentGraph._build_graph()`（15 节点、7 处条件边、统一 `_wrap_node` 轨迹包装）。
 
 ---
 
 ## 一、15 节点总览与依赖矩阵
 
-| # | 节点名 | 所属通道 | LLM Tier / Prompt | 外部 Port / 持久化依赖 | `interrupt()` | 测试难度 |
-|---|---|---|---|---|---|---|
-| 1 | `intake` | 公共入口 | `tier_fast` / `intent_classify.md`（离线回退规则） | `skill_registry`, `runtime_store` (audit) | 否 | 中（需测脱敏 + `SpyChatModel` JSON） |
-| 2 | `deliver_chitchat` | Lane 0 | `tier_fast` / `chitchat.md`（离线回退静态） | `runtime_store` (`get_recent_turn_summaries`) | 否 | 低（`SpyChatModel` 验历史注入） |
-| 3 | `query_enhance` | 公共主干 | `tier_fast` / `query_enhance.md`（离线回退枚举替换） | `runtime_store`, `hub_client`（仅离线枚举兜底） | 否 | 中（需测新话题禁污染 + 动态日期） |
-| 4 | `clarify` | 公共主干 | 无 | 无 | **是（同步追问）** | 中（需 `Command(resume=...)`） |
-| 5 | `context_match` | 公共主干 | 无（纯 Code） | `hub_client` (`list_blacklists`, `recall_context`), `runtime_store` (audit) | 否 | 中（需测黑名单/敏感列/血缘脱敏） |
-| 6 | `deliver_meta_qa` | Lane 1 | `tier_fast` / `meta_qa.md`（离线回退列表） | 无（纯消费 `recalled_*`） | 否 | 低（`SpyChatModel` 验无黑名单泄漏） |
-| 7 | `complexity_check` | Lane 2/3 | 无（纯 Code） | `hub_client` (`list_data_sources`), `runtime_store` (audit), `ODA_DEFAULT_DATASOURCE` | 否 | 中（需测受限源/防重任务/默认方言） |
-| 8 | `compile_or_draft` | Lane 2/3 | `tier_sql` / `sql_generate.md`（离线回退 `compiler.py`） | `hub_client`, `bi_port`, `ingestion_port`, `catalog_port`, `skill_registry` | **条件触发** (`bind_datasource`) | **高**（分支最多，含 `CANNOT_ANSWER:` 与 staged） |
-| 9 | `guardrails` | Lane 2/3 | 无（纯 Code） | `hub_client` (`list_blacklists`), `SqlglotValidator`, `query_port.supported_dialects`, `runtime_store` | 否 | 中（AST 禁删/黑名单/敏感列/方言兼容） |
-| 10 | `deliver_sql_only` | Lane 2 | 无（纯 Code） | 无（保证 0 次 DB 执行） | 否 | 低 |
-| 11 | `execute_and_deliver` | Lane 2/3 | `tier_sql`（报错自愈 1 次）+ `tier_reasoning` / `answer_synthesize.md` | `query_port`, `bi_port`, `SqlglotValidator` | 否 | **高**（真 SQLite 执行 + 报错自愈 + ECharts） |
-| 12 | `release_gate` | Lane 3 | 无（纯 Code） | `hub_client` (`submit_release_bundle`), `runtime_store` (badcase) | **是（异步审批）** | **高**（跨重启恢复 + 驳回上限 + SoD） |
-| 13 | `atomic_commit` | Lane 3 | 无（纯 Code） | `hub_client` (`promote_metric_draft`, `upsert_*`, `upsert_job`, `upsert_lineage`), `bi_port`, `ingestion_port` | 否 | **高**（验证持久化副作用与下一轮召回） |
-| 14 | `blocked_refusal` | 横切阻断 | 无（纯 Code） | 无（保证 0 次 DB 执行） | 否 | 低 |
-| 15 | `archive_memory` | 公共出口 | 无（纯 Code） | `runtime_store` (`append_message`, `save_turn_summary`) | 否 | 中（需验证无明文密码落库） |
+| # | 节点名 | 所属文件 | 所属通道 | LLM Tier / Prompt | 外部 Port / 持久化依赖 | `interrupt()` | 测试难度 |
+|---|---|---|---|---|---|---|---|
+| 1 | `intake` | `nodes/intake.py` | 公共入口 | `tier_fast` / `intent_classify.md`（离线回退 `offline_fallback.py`） | `skill_registry`, `runtime_store` (audit) | 否 | 中（需测脱敏 + `SpyChatModel` JSON） |
+| 2 | `deliver_chitchat` | `nodes/intake.py` | Lane 0 | `tier_fast` / `chitchat.md`（离线回退静态） | `runtime_store` (`get_recent_turn_summaries`) | 否 | 低（`SpyChatModel` 验历史注入） |
+| 3 | `query_enhance` | `nodes/intake.py` | 公共主干 | `tier_fast` / `query_enhance.md`（离线回退枚举替换） | `runtime_store`, `hub_client`（仅离线枚举兜底） | 否 | 中（需测新话题禁污染 + 动态日期） |
+| 4 | `clarify` | `nodes/intake.py` | 公共主干 | 无 | 无 | **是（同步追问）** | 中（需 `Command(resume=...)`） |
+| 5 | `context_match` | `nodes/context_meta.py` | 公共主干 | 无（纯 Code） | `hub_client` (`list_blacklists`, `recall_context`), `runtime_store` (audit) | 否 | 中（需测黑名单/敏感列/血缘脱敏） |
+| 6 | `deliver_meta_qa` | `nodes/context_meta.py` | Lane 1 | `tier_fast` / `meta_qa.md`（离线回退列表） | 无（纯消费 `recalled_*`） | 否 | 低（`SpyChatModel` 验无黑名单泄漏） |
+| 7 | `complexity_check` | `nodes/complexity.py` | Lane 2/3 | 无（纯 Code） | `hub_client` (`list_data_sources`), `runtime_store` (audit), `ODA_DEFAULT_DATASOURCE` | 否 | 中（需测受限源/防重任务/默认方言） |
+| 8 | `compile_or_draft` | `nodes/compile_draft.py` | Lane 2/3 | `tier_sql` / `sql_generate.md`（离线回退 `compiler.py`） | `hub_client`, `bi_port`, `ingestion_port`, `catalog_port`, `skill_registry` | **条件触发** (`bind_datasource`) | **高**（分支最多，含 `CANNOT_ANSWER:` 与 staged） |
+| 9 | `guardrails` | `nodes/guardrails.py` | Lane 2/3 | 无（纯 Code） | `hub_client` (`list_blacklists`), `SqlglotValidator`, `query_port.supported_dialects`, `runtime_store` | 否 | 中（AST 禁删/黑名单/敏感列/方言兼容） |
+| 10 | `deliver_sql_only` | `nodes/delivery_release.py` | Lane 2 | 无（纯 Code） | 无（保证 0 次 DB 执行） | 否 | 低 |
+| 11 | `execute_and_deliver` | `nodes/delivery_release.py` | Lane 2/3 | `tier_sql`（报错自愈 1 次）+ `tier_reasoning` / `answer_synthesize.md` | `query_port`, `bi_port`, `SqlglotValidator` | 否 | **高**（真 SQLite 执行 + 报错自愈 + ECharts） |
+| 12 | `release_gate` | `nodes/delivery_release.py` | Lane 3 | 无（纯 Code） | `hub_client` (`submit_release_bundle`), `runtime_store` (badcase) | **是（异步审批）** | **高**（跨重启恢复 + 驳回上限 + SoD） |
+| 13 | `atomic_commit` | `nodes/delivery_release.py` | Lane 3 | 无（纯 Code） | `hub_client` (`promote_metric_draft`, `upsert_*`, `upsert_job`, `upsert_lineage`), `bi_port`, `ingestion_port` | 否 | **高**（验证持久化副作用与下一轮召回） |
+| 14 | `blocked_refusal` | `nodes/delivery_release.py` | 横切阻断 | 无（纯 Code） | 无（保证 0 次 DB 执行） | 否 | 低 |
+| 15 | `archive_memory` | `nodes/delivery_release.py` | 公共出口 | 无（纯 Code） | `runtime_store` (`append_message`, `save_turn_summary`) | 否 | 中（需验证无明文密码落库） |
 
 > 注：所有 15 个节点均由 `_wrap_node()` 统一包装，额外写入 `execution_trace`（`operator.add` 累加）并调用 `tracing_adapter.record_step()`。
 

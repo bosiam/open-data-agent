@@ -22,7 +22,7 @@ uv run python tests/evals/run_live_eval.py   # L4 真实模型评测（发布前
 ```
 
 ## 3. 项目专属红线（7 条高杠杆约束）
-1. **包边界隔离与单文件行数上限**：`oda-agent` 绝不 `import oda_hub`；`oda-core` 绝不引入厂商/Web/编排框架 SDK；`packages/**/*.py` 受 AST 行数上限门禁约束（默认 ≤ 700 行，`graph.py` 在 P0 解体前临时冻结上限 2,500 行）。
+1. **包边界隔离与单文件行数上限**：`oda-agent` 绝不 `import oda_hub`；`oda-core` 绝不引入厂商/Web/编排框架 SDK；`packages/**/*.py` 受 AST 行数上限门禁约束（默认 ≤ 700 行，`graph.py` 装配壳 ≤ 300 行，B 类离线回退正则物理隔离在 `offline_fallback.py`）。
 2. **禁止物理删除**：绝不注册 `@app.delete` 路由，只读 SQL 硬拦截 `DROP/DELETE/TRUNCATE`。
 3. **零密钥入库**：严禁提交 `.env`、真实 API Key 或数据库明文密码。
 4. **正向 AST 白名单与写目标 Fail-Closed**：SQL/DDL 校验采用正向 `AllowedStatement` 白名单（`SELECT` / `CREATE_TABLE` / `EXPRESSION`），拒绝 `exp.Command` 并保留语义错误码（`NO_DELETE_VIOLATION` / `READONLY_VIOLATION`）；写/建表操作无法唯一解析目标 OLAP 数据源时必须 Fail-Closed（严禁静默回落演示 `sqlite`）。

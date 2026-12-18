@@ -141,7 +141,7 @@ open-data-agent/
 ├── packages/
 │   ├── oda-core/                      # 共享领域模型、SPI Protocol 抽象、加密与多方言 SQL AST 护栏（零厂商耦合）
 │   ├── oda-hub/                       # 控制面数据池仓储、双表目录防覆盖、混合检索、审批流与 FastAPI 网关
-│   ├── oda-agent/                     # LangGraph StateGraph、Prompt 模板、SQL 编译、运行时持久化（禁止直连 oda-hub）
+│   ├── oda-agent/                     # LangGraph StateGraph 装配壳（graph.py）、state/routing/offline_fallback 与 nodes/*（禁止直连 oda-hub）
 │   └── oda-adapters/                  # 可插拔适配器包（SQLite Demo / Mock BI·Batch·Ingestion·Tracing / 生产扩展）
 ├── skills/                            # 可复用数据领域技能包（sql-quality-review / metric-reconciliation）
 ├── web/                               # 【M2 规划】User Portal + Release Workbench + Admin Console

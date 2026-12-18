@@ -22,7 +22,7 @@ uv run python tests/evals/run_live_eval.py   # L4 Live LLM eval (pre-release / a
 ```
 
 ## 3. Project-Specific Guardrails (7 High-Leverage Rules)
-1. **Package Isolation & File Ceiling**: `oda-agent` never imports `oda_hub`; `oda-core` never imports vendor/web/graph SDKs; `packages/**/*.py` stays within the AST-enforced line ceiling (default 700 lines; `graph.py` temporarily frozen at 2,500 lines pending P0 decomposition).
+1. **Package Isolation & File Ceiling**: `oda-agent` never imports `oda_hub`; `oda-core` never imports vendor/web/graph SDKs; `packages/**/*.py` stays within the AST-enforced line ceiling (default 700 lines; `graph.py` assembly shell ≤ 300 lines; B-class offline regexes isolated in `offline_fallback.py`).
 2. **No Physical Delete**: Never register `@app.delete` routes or allow `DROP/DELETE/TRUNCATE` in read-only SQL.
 3. **Zero Secrets in Repo**: Never commit `.env`, API keys, or plaintext DB passwords.
 4. **Positive AST Allowlist & Fail-Closed Mutation Targets**: Validate SQL/DDL via positive `AllowedStatement` allowlists (`SELECT` / `CREATE_TABLE` / `EXPRESSION`), rejecting `exp.Command` while preserving semantic codes (`NO_DELETE_VIOLATION` / `READONLY_VIOLATION`); any write/DDL target whose OLAP source is not uniquely resolved must fail closed (never silently fall back to demo `sqlite`).
