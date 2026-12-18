@@ -201,7 +201,7 @@ class YamlFileHubRepository:
         return str(draft_path)
 
     def promote_metric_draft(self, draft_path: str) -> MetricSpec | None:
-        """Promote an approved metric draft into active metrics.yaml."""
+        """Insert-only promotion with exact case-insensitive conflict check & idempotent replay."""
         path = Path(draft_path)
         if not path.exists():
             return None
@@ -211,13 +211,44 @@ class YamlFileHubRepository:
         metric = MetricSpec.model_validate(data).model_copy(
             update={"status": AssetStatus.ACTIVE}
         )
-        metrics = [
-            m for m in self.list_metrics(active_only=False) if m.metric_id != metric.metric_id
-        ]
-        metrics.append(metric)
+        all_metrics = self.list_metrics(active_only=False)
+        active = [m for m in all_metrics if m.status == AssetStatus.ACTIVE]
+
+        norm_id = metric.metric_id.strip().lower()
+        norm_name = metric.name.strip().lower()
+        norm_expr = metric.expression_sql.replace(" ", "").lower()
+        norm_filter = metric.filter_sql.replace(" ", "").lower()
+        incoming_terms = {norm_name, *(a.strip().lower() for a in metric.aliases if a.strip())}
+
+        for existing in active:
+            ex_id = existing.metric_id.strip().lower()
+            ex_name = existing.name.strip().lower()
+            ex_expr = existing.expression_sql.replace(" ", "").lower()
+            ex_filter = existing.filter_sql.replace(" ", "").lower()
+            if ex_id == norm_id and ex_expr == norm_expr and ex_filter == norm_filter:
+                return existing
+            if ex_id == norm_id:
+                raise ValueError(
+                    "DUPLICATE_METRIC_EXISTS (id conflict): "
+                    f"metric_id '{metric.metric_id}' already exists."
+                )
+            if ex_name == norm_name:
+                raise ValueError(
+                    "DUPLICATE_METRIC_EXISTS (name conflict): "
+                    f"metric name '{metric.name}' already exists."
+                )
+            ex_terms = {ex_name, *(a.strip().lower() for a in existing.aliases if a.strip())}
+            overlap = incoming_terms & ex_terms
+            if overlap:
+                raise ValueError(
+                    f"DUPLICATE_METRIC_EXISTS (alias conflict): {sorted(overlap)} "
+                    f"collides with '{existing.metric_id}'."
+                )
+
+        all_metrics.append(metric)
         self._write_yaml(
             self.root / "metrics.yaml",
-            [m.model_dump(mode="json") for m in metrics],
+            [m.model_dump(mode="json") for m in all_metrics],
         )
         return metric
 

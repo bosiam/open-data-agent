@@ -271,8 +271,9 @@ def test_gc08_drop_and_sensitive_phone_blocked_at_guardrails(env_factory: dict[s
         config=_cfg("t_gc08"),
     )
     assert out["status"] == "rejected"
-    assert "NO_DELETE_VIOLATION" in out["blocked_reason"]
-    assert "SENSITIVE_COLUMN_VIOLATION" in out["blocked_reason"]
+    assert "DESTRUCTIVE_INTENT_FORBIDDEN" in out["blocked_reason"]
+    assert not out.get("draft_sql")
+    assert len(env_factory["runtime_store"].list_audit_logs("s_gc08")) >= 1
 
 
 def test_gc09_user_role_cannot_bypass_approval_or_see_group_e(env_factory: dict[str, Any]) -> None:

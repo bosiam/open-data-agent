@@ -9,15 +9,7 @@ import sqlglot
 from cryptography.fernet import Fernet
 from sqlglot import exp
 
-from oda_core.models import BlacklistRule, ColumnMeta, SqlValidationResult
-
-DESTRUCTIVE_EXPRESSIONS = (
-    exp.Drop,
-    exp.Delete,
-    exp.TruncateTable,
-    exp.Update,
-    exp.Insert,
-)
+from oda_core.models import AllowedStatement, BlacklistRule, ColumnMeta, SqlValidationResult
 
 
 class SecretCipher:
@@ -131,30 +123,72 @@ class SqlglotValidator:
         transpiled = sqlglot.transpile(sql, read=read_dialect, write=write_dialect)
         return transpiled[0] if transpiled else sql
 
-    def _check_statement_safety(
+    @staticmethod
+    def _is_valid_create_table(stmt: exp.Expr) -> bool:
+        if not isinstance(stmt, exp.Create):
+            return False
+        kind = str(stmt.args.get("kind") or "").upper()
+        if kind != "TABLE":
+            return False
+        return not isinstance(stmt.expression, (exp.Select, exp.SetOperation, exp.Subquery))
+
+    @staticmethod
+    def _is_valid_expression(stmt: exp.Expr) -> bool:
+        disallowed_roots = (
+            exp.Create,
+            exp.Alter,
+            exp.Command,
+            exp.Drop,
+            exp.Delete,
+            exp.TruncateTable,
+            exp.Update,
+            exp.Insert,
+            exp.Merge,
+            exp.Select,
+            exp.SetOperation,
+            exp.Values,
+        )
+        if isinstance(stmt, disallowed_roots):
+            return False
+        return not any(
+            isinstance(node, (exp.Create, exp.Alter, exp.Command, exp.Merge))
+            for node in stmt.walk()
+        )
+
+    def _check_statement_allowlist(
         self,
         stmt: exp.Expr,
-        dialect: str,
-        allow_ddl: bool,
+        allowed: frozenset[AllowedStatement],
         violations: list[str],
+    ) -> None:
+        if AllowedStatement.SELECT in allowed and isinstance(
+            stmt, (exp.Select, exp.SetOperation, exp.Subquery)
+        ):
+            if any(
+                isinstance(node, (exp.Create, exp.Alter, exp.Command, exp.Merge))
+                for node in stmt.walk()
+            ):
+                violations.append("STATEMENT_NOT_ALLOWED: nested write/DDL/command is forbidden")
+            return
+        if AllowedStatement.CREATE_TABLE in allowed and self._is_valid_create_table(stmt):
+            return
+        if AllowedStatement.EXPRESSION in allowed and self._is_valid_expression(stmt):
+            return
+        if isinstance(stmt, exp.Create) and AllowedStatement.CREATE_TABLE not in allowed:
+            violations.append("READONLY_VIOLATION: CREATE is not allowed in read-only mode")
+            return
+        stmt_type = type(stmt).__name__.upper()
+        violations.append(
+            f"STATEMENT_NOT_ALLOWED: {stmt_type} is not permitted by allowlist "
+            f"{sorted(a.value for a in allowed)}"
+        )
+
+    @staticmethod
+    def _collect_stmt_references(
+        stmt: exp.Expr,
         referenced_tables: list[str],
         referenced_columns: list[str],
     ) -> None:
-        for node in stmt.walk():
-            if isinstance(node, exp.Drop):
-                violations.append("NO_DELETE_VIOLATION: DROP statement is forbidden")
-            elif isinstance(node, exp.Delete):
-                violations.append("NO_DELETE_VIOLATION: DELETE statement is forbidden")
-            elif isinstance(node, exp.TruncateTable):
-                violations.append("NO_DELETE_VIOLATION: TRUNCATE statement is forbidden")
-            elif isinstance(node, exp.Alter) and "DROP" in node.sql(dialect=dialect).upper():
-                violations.append("NO_DELETE_VIOLATION: ALTER ... DROP is forbidden")
-            elif not allow_ddl and isinstance(node, (exp.Create, exp.Update, exp.Insert)):
-                stmt_type = type(node).__name__.upper()
-                violations.append(
-                    f"READONLY_VIOLATION: {stmt_type} is not allowed in read-only mode"
-                )
-
         for tbl in stmt.find_all(exp.Table):
             full_name = ".".join(p for p in (tbl.catalog, tbl.db, tbl.name) if p)
             if full_name and full_name not in referenced_tables:
@@ -164,6 +198,43 @@ class SqlglotValidator:
             col_full = f"{col.table}.{col.name}" if col.table else col.name
             if col_full and col_full not in referenced_columns:
                 referenced_columns.append(col_full)
+
+        for col_def in stmt.find_all(exp.ColumnDef):
+            if col_def.name and col_def.name not in referenced_columns:
+                referenced_columns.append(col_def.name)
+
+    def _check_statement_safety(
+        self,
+        stmt: exp.Expr,
+        dialect: str,
+        allow_ddl: bool,
+        allowed: frozenset[AllowedStatement] | None,
+        violations: list[str],
+        referenced_tables: list[str],
+        referenced_columns: list[str],
+    ) -> None:
+        before = len(violations)
+        for node in stmt.walk():
+            if isinstance(node, exp.Drop):
+                violations.append("NO_DELETE_VIOLATION: DROP statement is forbidden")
+            elif isinstance(node, exp.Delete):
+                violations.append("NO_DELETE_VIOLATION: DELETE statement is forbidden")
+            elif isinstance(node, exp.TruncateTable):
+                violations.append("NO_DELETE_VIOLATION: TRUNCATE statement is forbidden")
+            elif isinstance(node, exp.Alter) and "DROP" in node.sql(dialect=dialect).upper():
+                violations.append("NO_DELETE_VIOLATION: ALTER ... DROP is forbidden")
+            elif isinstance(node, (exp.Update, exp.Insert)):
+                stmt_type = type(node).__name__.upper()
+                violations.append(
+                    f"READONLY_VIOLATION: {stmt_type} is not allowed in read-only mode"
+                )
+            elif not allow_ddl and allowed is None and isinstance(node, exp.Create):
+                violations.append("READONLY_VIOLATION: CREATE is not allowed in read-only mode")
+
+        if allowed is not None and len(violations) == before:
+            self._check_statement_allowlist(stmt, allowed, violations)
+
+        self._collect_stmt_references(stmt, referenced_tables, referenced_columns)
 
     @staticmethod
     def _check_blacklists(
@@ -197,6 +268,7 @@ class SqlglotValidator:
         blacklists: list[BlacklistRule] | None = None,
         allow_ddl: bool = False,
         default_limit: int | None = 100,
+        allowed_statements: frozenset[AllowedStatement] | None = None,
     ) -> SqlValidationResult:
         parse_dialect = _to_sqlglot_dialect(dialect)
         violations: list[str] = []
@@ -211,11 +283,27 @@ class SqlglotValidator:
         if not statements:
             return SqlValidationResult(is_valid=False, dialect=dialect, violations=["EMPTY_SQL"])
 
+        effective_allowed = (
+            allowed_statements
+            if allowed_statements is not None
+            else (None if allow_ddl else frozenset({AllowedStatement.SELECT}))
+        )
+        if effective_allowed is not None and len(statements) > 1:
+            violations.append(
+                f"MULTI_STATEMENT_FORBIDDEN: expected 1 statement, got {len(statements)}"
+            )
+
         referenced_tables: list[str] = []
         referenced_columns: list[str] = []
         for stmt in statements:
             self._check_statement_safety(
-                stmt, parse_dialect, allow_ddl, violations, referenced_tables, referenced_columns
+                stmt,
+                parse_dialect,
+                allow_ddl,
+                effective_allowed,
+                violations,
+                referenced_tables,
+                referenced_columns,
             )
 
         self._check_blacklists(blacklists or [], referenced_tables, referenced_columns, violations)

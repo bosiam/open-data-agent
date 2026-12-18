@@ -41,6 +41,24 @@ class IntentType(StrEnum):
     DATA_INGESTION = "data_ingestion"
     ANOMALY_DIAGNOSIS = "anomaly_diagnosis"
     META_QA = "meta_qa"
+    METRIC_CREATE = "metric_create"
+    TABLE_CREATE = "table_create"
+
+
+class AllowedStatement(StrEnum):
+    SELECT = "SELECT"
+    CREATE_TABLE = "CREATE_TABLE"
+    EXPRESSION = "EXPRESSION"
+
+
+class IntentClassification(BaseModel):
+    intent: str
+    sql_only: bool = False
+    inline_chart: bool = False
+    chart_type: str = "bar"
+    target_dialect: str = ""
+    needs_clarification: bool = False
+    clarification_question: str = ""
 
 
 class SopPath(StrEnum):

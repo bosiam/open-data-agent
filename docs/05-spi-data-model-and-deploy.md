@@ -10,12 +10,12 @@
 
 | 模块域 | SPI 接口（`Port`） | 核心抽象方法与契约 | 官方默认 / 参考实现 | 可自由替换的其他实现 |
 |---|---|---|---|---|
-| **Agent↔后台** | `HubClient` | `recall_context()`、`upsert_draft()`、`submit_release()`、`report_lineage()` | `InProcessHubClient`（MVP 单进程） | `HttpHubClient`（拆分部署）/ MCP Server |
+| **Agent↔后台** | `HubClient` | `recall_context()`、`list_metrics()`、`list_physical_mirrors()`、`upsert_metric_draft()`、`promote_metric_draft()`、`submit_release_bundle()`、`sync_physical_mirror()` | `InProcessHubClient`（MVP 单进程） | `HttpHubClient`（拆分部署）/ MCP Server |
 | **后台数据池仓储** | `HubRepository` | `load_catalog()`、`load_metrics()`、`load_policies()`、`save_draft()`、`commit_release()` | `YamlFileHubRepository`（MVP 文件池） | `SqlAlchemyHubRepository`（SQLite / Postgres DB） |
 | **目录与凭证** | `CatalogPort` + `CredentialPort` | `sync_physical_tables()`、`get_sample(urn)`、`vend_credentials(urn)` | `BuiltinCatalogPool` / `GravitinoAdapter` | DataHub / Unity Catalog / Hive Metastore / Mock |
 | **血缘关系** | `LineagePort` | `get_lineage(urn, depth)`、`check_upstream_readiness()`、`emit_lineage(event)` | `SqlglotStaticLineage` / `OpenLineageMarquezAdapter` | DataHub Lineage / Apache Atlas / `NoopLineage` |
 | **语义翻译** | `SemanticPort` | `resolve_metric(name, domain)`、`compile_query(ast, dialect)` | `BuiltinSemanticAdapter` | Cube Core / dbt MetricFlow |
-| **SQL 校验转译** | `SqlEnginePort` | `validate_safe(sql, dialect)`、`extract_refs(sql)`、`inject_guardrails()`、`transpile(sql, read, write)` | `SqlglotValidator`（L1）+ `CalciteSidecar`（L2 可选） | 引擎原生 Dry-Run / 自定义方言校验器 |
+| **SQL 校验转译** | `SqlEnginePort` | `validate_safe(sql, dialect, allowed_statements)`（正向语句白名单 + `ColumnDef` 敏感列扫描）、`transpile(sql, read, write)` | `SqlglotValidator`（L1）+ `CalciteSidecar`（L2 可选） | 引擎原生 Dry-Run / 自定义方言校验器 |
 | **声明式规则引擎** | `PolicyEnginePort` | `resolve_effective_policy()`、`compute_global_time_range_ceiling()`、`evaluate_semantic()`、`evaluate_sql_ast()` | `DefaultPolicyEngine`（`oda_core.policy`，消费 `governance_rules.yaml`） | OPA（Open Policy Agent）/ 企业自研规则引擎 |
 | **数仓查询引擎** | `QueryPort` | `explain_sql(sql, dialect)`、`execute_readonly(sql, limit)` | `SqliteQueryAdapter` / `DuckDBAdapter` / `TrinoAdapter` | MySQL / ClickHouse / StarRocks / Doris |
 | **异构数据接入** | `IngestionPort` | `generate_sync_spec(src, dst)`、`submit_draft_sync()`、`publish_sync()`、`get_sync_status()` | `MockIngestionAdapter` / `SeaTunnelAdapter` | DataX / Flink CDC / Airbyte / Spark JDBC |

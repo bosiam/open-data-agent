@@ -35,6 +35,7 @@ uv run python tests/evals/run_live_eval.py   # L4 真实模型评测（改动 Ag
 11. **LLM 节点必有退出通道与口径对齐**：每个 LLM Prompt 必须提供显式拒答/原样返回通道（如 `CANNOT_ANSWER:`、新话题禁继承），严禁靠强制格式逼模型静默丢弃条件造假；下游总结节点只陈述已执行 SQL 的真实口径。
 12. **代码管安全、LLM 管开放问答、对抗矩阵防打地鼠**：严禁为开放式自然语言问法堆叠单点 `if` 补丁——代码层负责脱敏取数与硬护栏，开放式问答走接地 Prompt（如 `meta_qa.md`），并按失败类型成批沉淀至 L4 对抗评测矩阵。
 13. **能代劳必主动代劳验证**：凡 Agent 自己可执行的真实命令与端到端验证（包括带代理跑真实 CLI/LLM 用例），必须主动执行并直接呈交实测输出，不得把可自测的步骤推给用户手动验证。
+14. **正向白名单、写操作目标 Fail-Closed 与语义错误码兼容**：SQL/DDL 安全校验采用正向 AST 白名单（`AllowedStatement`：`SELECT` / `CREATE_TABLE` / `EXPRESSION`），拒绝 `exp.Command` 等降级节点与非白名单语句，同时保留既有语义违规码兼容（`NO_DELETE_VIOLATION` / `READONLY_VIOLATION`）；写/建表操作若无法唯一解析目标 OLAP 数据源必须 Fail-Closed（严禁静默回落演示 `sqlite`）。
 
 ## 4. 免人工看代码 · 5 步自治交付循环
 1. **切片与验收契约**：提出 1 个垂直切片 + 3~5 条可执行验收断言（含至少 1 条负向安全断言），由人类拍板（1 分钟）。

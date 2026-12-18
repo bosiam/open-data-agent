@@ -64,6 +64,7 @@ class InProcessHubClient:
             IntentType.ETL_OR_STREAM,
             IntentType.ANOMALY_DIAGNOSIS,
             IntentType.META_QA,
+            IntentType.METRIC_CREATE,
         ):
             for metric in self._repo.list_metrics(active_only=True):
                 keywords = [metric.metric_id, metric.name, *metric.aliases]
@@ -281,6 +282,12 @@ class InProcessHubClient:
 
     def list_governance_rules(self, active_only: bool = True) -> list[GovernanceRule]:
         return self._repo.list_governance_rules(active_only=active_only)
+
+    def list_metrics(self, active_only: bool = True) -> list[MetricSpec]:
+        return self._repo.list_metrics(active_only=active_only)
+
+    def list_physical_mirrors(self) -> list[CatalogPhysicalMirror]:
+        return self._repo.list_physical_mirrors()
 
     def upsert_metric_draft(self, metric: MetricSpec) -> str:
         return self._repo.save_metric_draft(metric)

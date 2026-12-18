@@ -166,6 +166,40 @@ def compile_metric_sql(
     return "SELECT 1 AS ok"
 
 
+def _extract_offline_metric_names(canonical_query: str) -> list[str]:
+    """Domain-agnostic zero-regex extractor using structural delimiters only."""
+    aliases: list[str] = []
+    for prefix in ("注册新指标", "新增指标", "新建指标", "注册指标", "创建指标", "指标叫"):
+        if prefix in canonical_query:
+            tail = canonical_query.split(prefix, 1)[1].lstrip(" ：:「“\"'")
+            for stop in ("并建", "并做", "，", ",", "。", " ", "定义", "」", "”", "\"", "'"):
+                if stop in tail:
+                    tail = tail.split(stop, 1)[0]
+            cand = tail.strip()
+            if cand and cand not in aliases:
+                aliases.append(cand)
+    if not aliases:
+        # Generic fallback: extract a short Chinese noun phrase ending with '率' (domain-agnostic)
+        for idx, ch in enumerate(canonical_query):
+            if ch == "率" and idx >= 2:
+                phrase = canonical_query[idx - 2 : idx + 1]
+                if all("\u4e00" <= c <= "\u9fff" for c in phrase) and phrase not in aliases:
+                    aliases.append(phrase)
+    return aliases
+
+
+def _extract_offline_formula(canonical_query: str) -> str | None:
+    for marker in ("定义是", "定义为", "公式是", "公式为", "定义 "):
+        if marker in canonical_query:
+            expr = canonical_query.split(marker, 1)[1].strip().strip("`\"'。；;")
+            for stop in ("，", "。"):
+                if stop in expr:
+                    expr = expr.split(stop, 1)[0].strip()
+            if expr and any(op in expr.upper() for op in ("SUM(", "COUNT(", "AVG(", "/", "+")):
+                return expr
+    return None
+
+
 def draft_metric_spec_fields(
     canonical_query: str,
     domain: str,
@@ -173,23 +207,20 @@ def draft_metric_spec_fields(
     tables: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Derive generic draft MetricSpec fields purely from query + recalled catalog metadata."""
-    slug_hash = hashlib.sha1(canonical_query.encode("utf-8"), usedforsecurity=False).hexdigest()[:6]
+    slug_hash = hashlib.sha1(
+        canonical_query.encode("utf-8"), usedforsecurity=False
+    ).hexdigest()[:6]
     metric_id = f"custom_metric_{slug_hash}"
     bound_urn = tables[0]["urn"] if tables else f"{domain}.custom_source_table"
     _, _, measure_cols = _pick_columns(tables[0]) if tables else ([], [], [])
     measure = measure_cols[0] if measure_cols else "amount"
-    expr = (
+    explicit_expr = _extract_offline_formula(canonical_query)
+    expr = explicit_expr or (
         f"SUM({measure}) / NULLIF(COUNT(*), 0)"
         if ("金额" in feedback or "GMV" in feedback or "amount" in feedback.lower())
         else f"COUNT(DISTINCT {measure}) / NULLIF(COUNT(*), 0)"
     )
-    aliases: list[str] = []
-    for match in re.findall(r"[\u4e00-\u9fff]{2}率", canonical_query):
-        if match not in aliases:
-            aliases.append(match)
-    for match in re.findall(r"[a-zA-Z_]+_rate", canonical_query, flags=re.IGNORECASE):
-        if match not in aliases:
-            aliases.append(match)
+    aliases = _extract_offline_metric_names(canonical_query)
     return {
         "metric_id": metric_id,
         "name": aliases[0] if aliases else metric_id,
@@ -199,6 +230,58 @@ def draft_metric_spec_fields(
         "expression_sql": expr,
         "bound_tables": [bound_urn],
     }
+
+
+def _parse_table_name_from_query(canonical_query: str) -> str:
+    for prefix in ("创建表", "建一张表", "新建表", "建表", "CREATE TABLE"):
+        idx = canonical_query.lower().find(prefix.lower())
+        if idx != -1:
+            tail = canonical_query[idx + len(prefix) :].lstrip(" `\"'：:")
+            chars = []
+            for ch in tail:
+                if ch.isalnum() or ch in ("_", "."):
+                    chars.append(ch)
+                else:
+                    break
+            if chars:
+                return "".join(chars)
+    return "ads_custom_table"
+
+
+def _parse_columns_from_query(canonical_query: str, default_type: str) -> list[str]:
+    for marker in ("字段包括", "包含字段", "字段是", "字段为", "字段"):
+        if marker in canonical_query:
+            col_part = canonical_query.split(marker, 1)[1].strip()
+            for stop in ("，只生成", " 只生成", "，不用", " 不用", "。"):
+                if stop in col_part:
+                    col_part = col_part.split(stop, 1)[0]
+            col_part = col_part.lstrip(" ：:(").rstrip(") ")
+            cols: list[str] = []
+            for item in col_part.replace("、", ",").split(","):
+                cleaned = item.strip(" `\"'")
+                if cleaned:
+                    parts = cleaned.split()
+                    ctype = parts[1] if len(parts) > 1 else default_type
+                    cols.append(f"{parts[0]} {ctype}")
+            return cols
+    return []
+
+
+def draft_ddl_from_user_spec(canonical_query: str, dialect: str = "clickhouse") -> str:
+    """Deterministic zero-regex offline fallback producing explicit-column CREATE TABLE DDL."""
+    table_name = _parse_table_name_from_query(canonical_query)
+    default_t = "String" if dialect.lower() == "clickhouse" else "TEXT"
+    cols_spec = _parse_columns_from_query(canonical_query, default_t) or [
+        f"dt {default_t}",
+        f"metric_val {default_t}",
+    ]
+    first_col = cols_spec[0].split()[0]
+    if dialect.lower() == "clickhouse":
+        return (
+            f"CREATE TABLE {table_name} ({', '.join(cols_spec)}) "
+            f"ENGINE = MergeTree() ORDER BY ({first_col})"
+        )
+    return f"CREATE TABLE {table_name} ({', '.join(cols_spec)})"
 
 
 def draft_ddl_and_query_from_tables(

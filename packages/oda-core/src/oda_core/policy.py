@@ -10,6 +10,7 @@ import sqlglot
 from sqlglot import exp
 
 from oda_core.models import (
+    AllowedStatement,
     AssetStatus,
     BlacklistRule,
     EffectivePolicy,
@@ -393,6 +394,7 @@ class DefaultPolicyEngine:
         blacklists: list[BlacklistRule] | None = None,
         allow_ddl: bool = False,
         explain_result: QueryExplainResult | None = None,
+        allowed_statements: frozenset[AllowedStatement] | None = None,
     ) -> PolicyEvaluationResult:
         combined_blacklists = list(blacklists or [])
         for idx, pat in enumerate(policy.blocked_table_patterns):
@@ -410,6 +412,7 @@ class DefaultPolicyEngine:
             blacklists=combined_blacklists,
             allow_ddl=allow_ddl,
             default_limit=None,
+            allowed_statements=allowed_statements,
         )
         violations: list[PolicyViolation] = [
             PolicyViolation(
@@ -435,7 +438,12 @@ class DefaultPolicyEngine:
         warnings: list[str] = []
         normalized_sql = sql
 
-        if len(stmts) == 1 and isinstance(stmts[0], exp.Select) and not allow_ddl:
+        if (
+            len(stmts) == 1
+            and isinstance(stmts[0], exp.Select)
+            and not allow_ddl
+            and (allowed_statements is None or AllowedStatement.SELECT in allowed_statements)
+        ):
             stmt = stmts[0]
             self._check_select_ast(stmt, policy, violations)
             stmt = self._apply_limit_policy(stmt, policy, violations, warnings)

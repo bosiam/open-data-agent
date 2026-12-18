@@ -165,9 +165,9 @@ uv run --with uvicorn python scripts/oda_cli.py serve --provider gemini
 
 | Test Layer | Scope | Result |
 |---|---|---|
-| **L1 Unit** | Fernet encryption & masking, No-Delete SQL AST, Blacklist, MySQL→CK DDL, per-tier model routing, prompt templates, behavioral `IntentType` routing, `SpyChatModel` (`tier_fast` JSON, `meta_qa`, `chitchat` & `CANNOT_ANSWER`), default catalog & engine-dialect guard, cross-domain logistics generalization & AST package boundaries | ✅ **19/19 PASSED** (0 tokens) |
-| **L2 SPI Contract** | `YamlFileHubRepository` dual-table isolation & `drift_warning`, No-Delete, SoD, `HybridRrfRetriever` (Vector+BM25 RRF), `SkillRegistryPort`, `OdaMcpServer` | ✅ **12/12 PASSED** (0 tokens) |
-| **L3 Graph & API** | All **12 Golden Cases (`GC-01`–`GC-12`)** (with full-path trajectories & 7-day `SUM(dau)` numeric assertions) + `META_QA` / `CHITCHAT` + MySQL→CK + Spark/Flink/Hive `sql_only` + staged loop + inline ECharts + FastAPI `/api/admin/traces` | ✅ **38/38 PASSED** (0 tokens) |
+| **L1 Unit** | Fernet encryption & masking, No-Delete SQL AST + positive statement allowlist (`SELECT` / `CREATE_TABLE` / `EXPRESSION` + `ColumnDef` sensitive columns), Blacklist, MySQL→CK DDL, per-tier model routing, prompt templates, behavioral `IntentType` routing, `SpyChatModel` (`tier_fast` JSON, `meta_qa`, `chitchat` & `CANNOT_ANSWER`), default catalog & engine-dialect guard, declarative policy engine, cross-domain logistics generalization, state-machine doc-sync & AST regex allowlist gates | ✅ **31/31 PASSED** (0 tokens) |
+| **L2 SPI Contract** | `YamlFileHubRepository` dual-table isolation & `drift_warning`, No-Delete, insert-only idempotent metric promotion, SoD, `HybridRrfRetriever` (Vector+BM25 RRF), `SkillRegistryPort`, `OdaMcpServer` | ✅ **14/14 PASSED** (0 tokens) |
+| **L3 Graph & API** | All **12 Golden Cases (`GC-01`–`GC-12`)** (with full-path trajectories & 7-day `SUM(dau)` numeric assertions) + `META_QA` / `CHITCHAT` + `METRIC_CREATE` / `TABLE_CREATE` approval flows & OLTP DDL block + MySQL→CK + Spark/Flink/Hive `sql_only` + staged loop + inline ECharts + FastAPI `/api/admin/traces` | ✅ **53/53 PASSED** (0 tokens) |
 | **Quantitative Eval** | `Context Recall@K` (100%, 0 leaks), SQL/Route Accuracy (100%), Guardrail Recall (100%), Skill Routing (100%) + Badcase Log ([eval-report.md](docs/engineering/eval-report.md)) | ✅ **15/15 PASSED** (0 tokens) |
 | **L4 Live LLM Eval** | Live **`gemini-3.5-flash-lite`**: open-ended CN/EN queries, metric-filtered details, multi-turn follow-up, guardrails, SoD | ✅ **8/8 PASSED** |
 
@@ -176,7 +176,7 @@ uv run --with uvicorn python scripts/oda_cli.py serve --provider gemini
 ## Roadmap
 
 - **`v0.1` (Completed)**: 4-package modular monolith, YAML pool + SQLite runtime, LangGraph orchestration, multi-dialect `sqlglot` guardrails, interactive CLI & FastAPI Gateway.
-- **`v0.2` (In Progress)**: Completed full-path tracing, Vector + BM25 RRF hybrid retrieval, MySQL→ClickHouse ingestion, `sql_only`, staged domain approvals, `META_QA`/`CHITCHAT`; next: **domain knowledge base, conformed dimension dictionary, AST semantic SQL compiler, declarative rule engine checkpoint**, and Web UI inline chart rendering ([06-mvp-roadmap.md](docs/06-mvp-roadmap.md)).
+- **`v0.2` (In Progress)**: Completed full-path tracing, Vector + BM25 RRF hybrid retrieval, MySQL→ClickHouse ingestion, `sql_only`, staged domain approvals, `META_QA`/`CHITCHAT`, **3-stage declarative governance policy engine (`governance_rules.yaml` + `PolicyEnginePort`)**, and **direct asset mutation (`METRIC_CREATE` / `TABLE_CREATE`), positive AST `AllowedStatement` allowlist & business regex retirement**; next: **domain knowledge base, conformed dimension dictionary, AST semantic SQL compiler**, and Web UI inline chart rendering ([06-mvp-roadmap.md](docs/06-mvp-roadmap.md)).
 - **`v0.3` / `v1.0` (Planned)**: Production external adapters, parallel anomaly diagnosis subgraph (`Subgraph + Send`), `SqlAlchemyHubRepository` (Postgres) + Web Admin Console.
 
 ## Project Structure

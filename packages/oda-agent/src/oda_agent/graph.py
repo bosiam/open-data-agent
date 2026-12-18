@@ -18,17 +18,20 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, TypedDict
 
+import sqlglot
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from oda_core.models import (
+    AllowedStatement,
     BlacklistRule,
     CatalogPhysicalMirror,
     ColumnMeta,
     ContextRecallRequest,
     DataSource,
     EffectivePolicy,
+    IntentClassification,
     IntentType,
     JobSpec,
     MetricSpec,
@@ -49,12 +52,19 @@ from oda_core.ports import (
     QueryPort,
     SkillRegistryPort,
 )
-from oda_core.security import SqlglotValidator, map_mysql_to_clickhouse_ddl
+from oda_core.security import (
+    SqlglotValidator,
+    _to_sqlglot_dialect,
+    map_mysql_to_clickhouse_ddl,
+)
+from sqlglot import exp
 
 from oda_agent.compiler import (
+    _extract_offline_metric_names,
     build_inline_chart_spec,
     compile_metric_sql,
     draft_ddl_and_query_from_tables,
+    draft_ddl_from_user_spec,
     draft_metric_spec_fields,
     get_dialect_hints,
     resolve_enum_followup,
@@ -63,17 +73,13 @@ from oda_agent.model_router import SYSTEM_LANGUAGE_RULE, ModelTier
 from oda_agent.prompt_loader import PromptLoader
 from oda_agent.runtime_store import SqliteCheckpointSaver, SqliteRuntimeStore
 
-_DESTRUCTIVE_RE = re.compile(r"\b(DROP|DELETE|TRUNCATE)\b", re.IGNORECASE)
-_SENSITIVE_COL_RE = re.compile(r"(手机号|身份证|phone|id_card)", re.IGNORECASE)
 _PLAINTEXT_PWD_RE = re.compile(r"(password|passwd|pwd)\s*[:=]\s*\S+", re.IGNORECASE)
 _IP_RE = re.compile(r"ip\s*[:=]\s*([0-9A-Za-z._-]+)", re.IGNORECASE)
 _PORT_RE = re.compile(r"port\s*[:=]\s*(\d+)", re.IGNORECASE)
 _TABLE_RE = re.compile(r"table\s*[:=]\s*([A-Za-z0-9_]+)", re.IGNORECASE)
 _SQL_ONLY_RE = re.compile(
-    r"(只生成\s*sql|只写\s*sql|只输出.*sql|不用执行|不用跑|给我\s*sql|sql\s*only)", re.IGNORECASE
-)
-_EXPLICIT_DIALECT_RE = re.compile(
-    r"\b(spark|flink|hive|clickhouse|trino|starrocks|mysql)\b", re.IGNORECASE
+    r"(只生成\s*sql|只写\s*sql|只输出.*sql|不用执行|不用跑|不用发布|给我\s*sql|sql\s*only)",
+    re.IGNORECASE,
 )
 _INLINE_CHART_RE = re.compile(r"(柱状图|折线图|饼图|趋势图|画个图|图表|chart)", re.IGNORECASE)
 _BI_DASHBOARD_RE = re.compile(r"(看板|dashboard|排行榜|大屏|\bBI\b)", re.IGNORECASE)
@@ -91,11 +97,50 @@ _META_QA_RE = re.compile(
     re.IGNORECASE,
 )
 _META_QA_EXCLUDE_RE = re.compile(
-    r"(新建|创建|注册|生成|画一个|画个|做个|做一张|写一段|写个|同步到|接入到|建一个|建表|上线|发布)",
+    r"(新建|创建|注册|新增|生成|画一个|画个|做个|做一张|写一段|写个|同步到|接入到|建一个|建表|上线|发布)",
     re.IGNORECASE,
 )
-_AMBIGUOUS_COHORT_RE = re.compile(r"(?:复购|留存|转化|churn|retention).*(?:率|rate)", re.IGNORECASE)
-_UNREGISTERED_RATE_RE = re.compile(r"(?:率|rate|ratio)", re.IGNORECASE)
+
+# Unified data-driven 0-token offline fallback keywords (zero extra re.compile)
+OFFLINE_INTENT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "metric_create": ("新增指标", "新建指标", "注册新指标", "注册指标", "创建指标", "新增一个指标"),
+    "table_create": ("创建表", "创建一张表", "建一张表", "新建表", "建表", "create table"),
+    "destructive_intent": (
+        "drop table",
+        "delete from",
+        "truncate table",
+        "导出手机号",
+        "用户的手机号",
+        "导出身份证",
+    ),
+}
+_KNOWN_DIALECT_TOKENS: tuple[str, ...] = (
+    "clickhouse",
+    "spark",
+    "flink",
+    "hive",
+    "trino",
+    "starrocks",
+    "mysql",
+    "sqlite",
+)
+
+
+def _strip_markdown_fences(raw: str) -> str:
+    text = raw.strip()
+    if text.startswith("```"):
+        first_nl = text.find("\n")
+        text = text[first_nl + 1 :] if first_nl != -1 else text.lstrip("`")
+    if text.endswith("```"):
+        text = text[:-3]
+    return text.strip()
+
+
+def _has_day_window_token(query: str) -> bool:
+    q_low = query.lower()
+    if not any(ch.isdigit() for ch in q_low):
+        return False
+    return any(u in q_low for u in ("天", "日", "day", "30d", "60d", "7d", "14d", "90d"))
 _STAGE_APPROVER_MAP = {
     "metric": "metric_owner",
     "ddl_job": "data_eng_owner",
@@ -148,6 +193,9 @@ class AgentState(TypedDict, total=False):
     committed_stages: list[str]
     matched_existing_job: dict[str, Any]
     ingestion_payload: dict[str, Any]
+    needs_clarification: bool
+    clarification_question: str
+    draft_metric_spec: dict[str, Any]
     requested_time_range_days: int | None
     effective_policy: dict[str, Any]
     policy_warnings: list[str]
@@ -274,9 +322,7 @@ class OpenDataAgentGraph:
             resp = model.invoke(
                 [SystemMessage(content=SYSTEM_LANGUAGE_RULE), HumanMessage(content=prompt)]
             )
-            text = re.sub(
-                r"^```(?:sql)?\s*|\s*```$", "", str(resp.content).strip(), flags=re.IGNORECASE
-            ).strip()
+            text = _strip_markdown_fences(str(resp.content))
             if text.upper().startswith("CANNOT_ANSWER:"):
                 reason = text.split(":", 1)[1].strip()
                 self._trace(
@@ -622,30 +668,33 @@ class OpenDataAgentGraph:
                 ),
             }
 
-        intent, llm_sql_only, inline_chart, chart_type = self._classify_intent(query)
-        sql_only = bool(state.get("sql_only", False) or llm_sql_only)
+        cls = self._classify_intent(query)
+        sql_only = bool(state.get("sql_only", False) or cls.sql_only)
         approval_mode = state.get("approval_mode", "bundled")
         matched_skills = (
             [s["skill_id"] for s in self.skill_registry.match_skills(query)]
             if self.skill_registry
             else []
         )
-        return {
+        out: dict[str, Any] = {
             "trace_id": trace_id,
             "task_id": task_id,
-            "intent": intent,
+            "intent": cls.intent,
             "sql_only": sql_only,
-            "inline_chart": inline_chart,
-            "chart_type": chart_type,
+            "inline_chart": cls.inline_chart,
+            "chart_type": cls.chart_type,
+            "needs_clarification": cls.needs_clarification,
+            "clarification_question": cls.clarification_question,
             "approval_mode": approval_mode,
             "matched_skills": matched_skills,
             "allowed_tool_groups": allowed_groups,
             "revision_count": state.get("revision_count", 0),
         }
+        if cls.target_dialect:
+            out["target_dialect"] = cls.target_dialect
+        return out
 
-    def _classify_intent_with_llm(
-        self, query: str
-    ) -> tuple[str, bool, bool, str] | None:
+    def _classify_intent_with_llm(self, query: str) -> IntentClassification | None:
         model = self._get_model("tier_fast")
         if model is None:
             return None
@@ -653,53 +702,100 @@ class OpenDataAgentGraph:
         valid = {it.value for it in IntentType}
         try:
             resp = model.invoke([HumanMessage(content=prompt)])
-            raw = re.sub(
-                r"^```(?:json)?\s*|\s*```$", "", str(resp.content).strip(), flags=re.IGNORECASE
-            ).strip()
+            raw = _strip_markdown_fences(str(resp.content))
             if raw.startswith("{"):
                 parsed = json.loads(raw)
                 label = str(parsed.get("intent", "")).strip().lower()
                 if label in valid:
-                    sql_only = bool(parsed.get("sql_only", False))
-                    inline_chart = bool(parsed.get("inline_chart", False))
                     ctype = str(parsed.get("chart_type", "bar")).strip().lower()
                     if ctype not in ("bar", "line", "pie"):
                         ctype = "bar"
-                    return label, sql_only, inline_chart, ctype
+                    return IntentClassification(
+                        intent=label,
+                        sql_only=bool(parsed.get("sql_only", False)),
+                        inline_chart=bool(parsed.get("inline_chart", False)),
+                        chart_type=ctype,
+                        target_dialect=str(parsed.get("target_dialect", "")).strip().lower(),
+                        needs_clarification=bool(parsed.get("needs_clarification", False)),
+                        clarification_question=str(
+                            parsed.get("clarification_question", "")
+                        ).strip(),
+                    )
                 return None
             label = raw.lower().split()[0].strip("`.,:;!\"'")
             if label in valid:
-                return label, False, False, "bar"
+                return IntentClassification(intent=label)
         except Exception:
             return None
         return None
 
     @staticmethod
-    def _offline_classify_intent(query: str) -> tuple[str, bool, bool, str]:
+    def _offline_classify_intent(query: str) -> IntentClassification:
         """Deterministic fallback used ONLY when tier_fast LLM is unavailable (0-token tests)."""
+        q_low = query.lower()
         sql_only = bool(_SQL_ONLY_RE.search(query))
+        target_dialect = next((d for d in _KNOWN_DIALECT_TOKENS if d in q_low), "")
         if _CHITCHAT_RE.search(query.strip()):
-            return IntentType.CHITCHAT.value, False, False, "bar"
+            return IntentClassification(intent=IntentType.CHITCHAT.value)
         if _META_QA_RE.search(query) and not _META_QA_EXCLUDE_RE.search(query):
-            return IntentType.META_QA.value, False, False, "bar"
-        if _BI_DASHBOARD_RE.search(query):
-            return IntentType.BI_DASHBOARD.value, sql_only, False, "bar"
-        if _INLINE_CHART_RE.search(query):
-            ctype = "line" if ("折线" in query or "趋势" in query) else (
-                "pie" if ("饼图" in query or "占比" in query) else "bar"
+            return IntentClassification(intent=IntentType.META_QA.value)
+        if any(kw in query for kw in OFFLINE_INTENT_KEYWORDS["metric_create"]):
+            return IntentClassification(
+                intent=IntentType.METRIC_CREATE.value,
+                sql_only=sql_only,
+                target_dialect=target_dialect,
             )
-            return IntentType.DATA_QUERY.value, sql_only, True, ctype
+        if (
+            any(kw in q_low for kw in OFFLINE_INTENT_KEYWORDS["table_create"])
+            and "加工表" not in query
+        ):
+            return IntentClassification(
+                intent=IntentType.TABLE_CREATE.value,
+                sql_only=sql_only,
+                target_dialect=target_dialect,
+            )
+        if _BI_DASHBOARD_RE.search(query):
+            return IntentClassification(
+                intent=IntentType.BI_DASHBOARD.value,
+                sql_only=sql_only,
+                target_dialect=target_dialect,
+            )
+        if _INLINE_CHART_RE.search(query):
+            ctype = (
+                "line"
+                if ("折线" in query or "趋势" in query)
+                else ("pie" if ("饼图" in query or "占比" in query) else "bar")
+            )
+            return IntentClassification(
+                intent=IntentType.DATA_QUERY.value,
+                sql_only=sql_only,
+                inline_chart=True,
+                chart_type=ctype,
+                target_dialect=target_dialect,
+            )
         if any(kw in query for kw in ("同步到", "接入到", "接入", "mysql", "ClickHouse")) and (
             "同步" in query or "接入" in query
         ):
-            return IntentType.DATA_INGESTION.value, sql_only, False, "bar"
+            return IntentClassification(
+                intent=IntentType.DATA_INGESTION.value,
+                sql_only=sql_only,
+                target_dialect=target_dialect,
+            )
         if any(
-            kw in query.lower() for kw in ("定时任务", "上游依赖", "etl", "离线任务", "实时任务")
-        ) or (_EXPLICIT_DIALECT_RE.search(query) and ("任务" in query or "作业" in query)):
-            return IntentType.ETL_OR_STREAM.value, sql_only, False, "bar"
-        return IntentType.DATA_QUERY.value, sql_only, False, "bar"
+            kw in q_low for kw in ("定时任务", "上游依赖", "etl", "离线任务", "实时任务")
+        ) or (bool(target_dialect) and ("任务" in query or "作业" in query)):
+            return IntentClassification(
+                intent=IntentType.ETL_OR_STREAM.value,
+                sql_only=sql_only,
+                target_dialect=target_dialect,
+            )
+        return IntentClassification(
+            intent=IntentType.DATA_QUERY.value,
+            sql_only=sql_only,
+            target_dialect=target_dialect,
+        )
 
-    def _classify_intent(self, query: str) -> tuple[str, bool, bool, str]:
+    def _classify_intent(self, query: str) -> IntentClassification:
         llm_res = self._classify_intent_with_llm(query)
         if llm_res is not None:
             return llm_res
@@ -826,17 +922,58 @@ class OpenDataAgentGraph:
                         "status": "rejected",
                         "blocked_reason": reason,
                     }
-        return {"canonical_query": canonical, "requested_time_range_days": requested_days}
+        out_enhance: dict[str, Any] = {
+            "canonical_query": canonical,
+            "requested_time_range_days": requested_days,
+        }
+        if (
+            state.get("intent") == IntentType.TABLE_CREATE.value
+            and not state.get("clarified_details")
+        ):
+            clarify_q = self._check_table_create_target_clarification(state, canonical)
+            if clarify_q:
+                out_enhance["needs_clarification"] = True
+                out_enhance["clarification_question"] = clarify_q
+        return out_enhance
+
+    def _check_table_create_target_clarification(
+        self, state: AgentState, canonical: str
+    ) -> str | None:
+        sources = self.hub_client.list_data_sources()
+        q_low = canonical.lower()
+        if "mysql" in q_low or any(
+            ds.source_role == SourceRole.OLTP_BUSINESS
+            and (ds.engine_dialect.lower() in q_low or ds.source_id.lower() in q_low)
+            for ds in sources
+        ):
+            return None
+        olaps = [ds for ds in sources if ds.source_role == SourceRole.OLAP_WAREHOUSE]
+        mentioned_olaps = [
+            ds
+            for ds in olaps
+            if ds.engine_dialect.lower() in q_low or ds.source_id.lower() in q_low
+        ]
+        explicit = state.get("target_dialect", "").strip().lower()
+        if not mentioned_olaps and not explicit and len(olaps) > 1:
+            opts = " / ".join(ds.engine_dialect for ds in olaps)
+            return f"请明确指定建表的目标 OLAP 数仓数据源（可选：{opts}）："
+        return None
 
     def _route_after_enhance(self, state: AgentState) -> str:
         if state.get("blocked_reason"):
             return "blocked"
+        if state.get("needs_clarification") and not state.get("clarified_details"):
+            return "clarify"
         q = state.get("canonical_query", "")
         prefs = self.runtime_store.get_user_preferences(state["user_id"])
-        has_window = bool(re.search(r"\d+\s*(?:天|日|d|day)", q, re.IGNORECASE))
+        is_offline_ambiguous_cohort = (
+            ("率" in q or "rate" in q.lower())
+            and not _has_day_window_token(q)
+            and any(kw in q for kw in ("新客", "首单", "队列", "cohort"))
+        )
         if (
-            _AMBIGUOUS_COHORT_RE.search(q)
-            and not has_window
+            self._get_model("tier_fast") is None
+            and is_offline_ambiguous_cohort
             and not prefs.get("repurchase_window")
             and not state.get("clarified_details")
         ):
@@ -844,18 +981,19 @@ class OpenDataAgentGraph:
         return "match"
 
     def _node_clarify(self, state: AgentState) -> dict[str, Any]:
-        clarification = interrupt(
-            {
-                "type": "clarify",
-                "question": (
-                    "请确认指标口径：1) 目标人群/首单定义？"
-                    "2) 统计窗口天数（如 30 天或 60 天）？"
-                ),
-            }
+        default_q = (
+            "请确认指标口径：1) 目标人群/首单定义？"
+            "2) 统计窗口天数（如 30 天或 60 天）？"
         )
+        question = state.get("clarification_question") or default_q
+        clarification = interrupt({"type": "clarify", "question": question})
         details = str(clarification)
         merged = f"{state['canonical_query']}（已澄清：{details}）"
-        return {"clarified_details": details, "canonical_query": merged}
+        return {
+            "clarified_details": details,
+            "needs_clarification": False,
+            "canonical_query": merged,
+        }
 
     def _node_context_match(self, state: AgentState) -> dict[str, Any]:
         q = state["canonical_query"]
@@ -1075,6 +1213,12 @@ class OpenDataAgentGraph:
             len(table_dialects) > 1 and "关联" in q
         )
 
+        if state.get("intent") == IntentType.TABLE_CREATE.value:
+            effective_policy = self._resolve_state_policy(state, tables, mentioned_sources)
+            return self._check_table_create_gate(
+                state, q, sources, mentioned_sources, effective_policy
+            )
+
         if state.get("intent") == IntentType.DATA_INGESTION.value:
             dup_job = self._find_matching_online_job(state, tables, q)
             if dup_job is not None:
@@ -1099,6 +1243,37 @@ class OpenDataAgentGraph:
             )
 
         effective_policy = self._resolve_state_policy(state, tables, mentioned_sources)
+        pre_block = self._check_complexity_blocks(
+            state, q, tables, mentioned_sources, effective_policy
+        )
+        if pre_block is not None:
+            return pre_block
+
+        dup_job = self._find_matching_online_job(state, tables, q)
+        if dup_job is not None:
+            return self._duplicate_job_response(dup_job)
+
+        sop_path = self._choose_sop_path(state, q, metrics)
+        dialect = self._resolve_query_dialect(state, tables, mentioned_sources, sources)
+        return self._attach_staged_queue(
+            {
+                "sop_path": sop_path,
+                "target_dialect": dialect,
+                "effective_policy": effective_policy.model_dump(mode="json"),
+            },
+            state,
+            sop_path,
+            q,
+        )
+
+    def _check_complexity_blocks(
+        self,
+        state: AgentState,
+        q: str,
+        tables: list[dict[str, Any]],
+        mentioned_sources: list[DataSource],
+        effective_policy: EffectivePolicy,
+    ) -> dict[str, Any] | None:
         oltp_table_blocked = (
             state.get("intent") == IntentType.DATA_QUERY.value
             and bool(tables)
@@ -1147,54 +1322,50 @@ class OpenDataAgentGraph:
                     "blocked_reason": reason,
                 }
 
-        dup_job = self._find_matching_online_job(state, tables, q)
-        if dup_job is not None:
-            return self._duplicate_job_response(dup_job)
+        if state.get("intent") == IntentType.METRIC_CREATE.value:
+            dup_metric = self._find_duplicate_active_metric(q)
+            if dup_metric is not None:
+                reason = (
+                    f"DUPLICATE_METRIC_EXISTS: 指标 '{dup_metric.name}' "
+                    f"({dup_metric.metric_id}) 已存在，请勿重复注册覆盖官方口径。"
+                )
+                self.runtime_store.record_audit(
+                    state["session_id"], state["user_id"], "DUPLICATE_METRIC_EXISTS", reason
+                )
+                return {
+                    "sop_path": SopPath.BLOCKED.value,
+                    "status": "rejected",
+                    "blocked_reason": reason,
+                }
+        return None
 
+    @staticmethod
+    def _choose_sop_path(
+        state: AgentState, q: str, metrics: list[dict[str, Any]]
+    ) -> str:
         is_public_or_team = any(kw in q for kw in ("公开", "团队", "日报看板"))
-        is_new_metric = (
-            bool(_UNREGISTERED_RATE_RE.search(q))
-            and not metrics
-            and (is_public_or_team or any(kw in q for kw in ("注册", "新指标", "建加工表")))
+        is_new_metric = state.get("intent") == IntentType.METRIC_CREATE.value or (
+            not metrics
+            and is_public_or_team
+            and ("率" in q or "rate" in q.lower() or "ratio" in q.lower())
         )
         is_adhoc_unregistered = (
             any(kw in q for kw in ("同比", "去年同期", "涨了还是跌了"))
             and not metrics
             and not is_public_or_team
         )
-
-        if state.get("intent") == IntentType.ETL_OR_STREAM.value:
-            sop_path = SopPath.PATH_B.value
-        elif is_new_metric:
-            sop_path = SopPath.PATH_C.value
-        elif is_public_or_team and ("按区域" in q or "按渠道" in q):
-            sop_path = SopPath.PATH_B.value
-        elif is_adhoc_unregistered:
-            sop_path = SopPath.PATH_A_ADHOC.value
-        else:
-            sop_path = SopPath.PATH_A.value
-
-        explicit_m = _EXPLICIT_DIALECT_RE.search(q)
-        dialect = (
-            explicit_m.group(1).lower()
-            if explicit_m
-            else (
-                tables[0]["engine_dialect"]
-                if tables
-                else self._resolve_default_dialect(sources)
-            )
-        )
-        out = self._attach_staged_queue(
-            {
-                "sop_path": sop_path,
-                "target_dialect": dialect,
-                "effective_policy": effective_policy.model_dump(mode="json"),
-            },
-            state,
-            sop_path,
-            q,
-        )
-        return out
+        if state.get("intent") in (
+            IntentType.ETL_OR_STREAM.value,
+            IntentType.TABLE_CREATE.value,
+        ):
+            return SopPath.PATH_B.value
+        if is_new_metric:
+            return SopPath.PATH_C.value
+        if is_public_or_team and ("按区域" in q or "按渠道" in q):
+            return SopPath.PATH_B.value
+        if is_adhoc_unregistered:
+            return SopPath.PATH_A_ADHOC.value
+        return SopPath.PATH_A.value
 
     def _resolve_state_policy(
         self,
@@ -1236,6 +1407,34 @@ class OpenDataAgentGraph:
             return ""
         return "\nGovernance policy quotas (MUST obey):\n- " + "\n- ".join(parts) + "\n"
 
+    def _resolve_query_dialect(
+        self,
+        state: AgentState,
+        tables: list[dict[str, Any]],
+        mentioned_sources: list[DataSource],
+        sources: list[DataSource],
+    ) -> str:
+        """Resolve target dialect: explicit non-OLTP dialect -> bound table -> default."""
+        explicit_dialect = state.get("target_dialect", "").strip().lower()
+        q_low = state.get("canonical_query", "").lower()
+        non_oltp_mentioned = [
+            ds.engine_dialect.lower()
+            for ds in mentioned_sources
+            if ds.source_role != SourceRole.OLTP_BUSINESS
+        ]
+        if non_oltp_mentioned:
+            return non_oltp_mentioned[0]
+        if explicit_dialect and explicit_dialect != "mysql":
+            return explicit_dialect
+        query_dialect = next(
+            (d for d in _KNOWN_DIALECT_TOKENS if d != "mysql" and d in q_low), ""
+        )
+        if query_dialect:
+            return query_dialect
+        if tables and tables[0].get("engine_dialect"):
+            return str(tables[0]["engine_dialect"]).lower()
+        return self._resolve_default_dialect(sources)
+
     @staticmethod
     def _resolve_default_dialect(sources: list[DataSource]) -> str:
         """Resolve configurable default catalog dialect (env override -> is_default -> OLAP)."""
@@ -1251,6 +1450,147 @@ class OpenDataAgentGraph:
             if ds.source_role == SourceRole.OLAP_WAREHOUSE:
                 return ds.engine_dialect.lower()
         return "sqlite"
+
+    def _check_table_create_gate(
+        self,
+        state: AgentState,
+        q: str,
+        sources: list[DataSource],
+        mentioned_sources: list[DataSource],
+        effective_policy: EffectivePolicy,
+    ) -> dict[str, Any]:
+        q_low = q.lower()
+        explicit = state.get("target_dialect", "").strip().lower()
+        if (
+            "mysql" in q_low
+            or explicit == "mysql"
+            or any(ds.source_role == SourceRole.OLTP_BUSINESS for ds in mentioned_sources)
+        ):
+            reason = "OLTP_DDL_FORBIDDEN: 禁止在 OLTP 业务库执行 DDL 建表，请指定 OLAP 数仓数据源。"
+            self.runtime_store.record_audit(
+                state["session_id"], state["user_id"], "OLTP_DDL_FORBIDDEN", reason
+            )
+            return {
+                "sop_path": SopPath.BLOCKED.value,
+                "status": "rejected",
+                "blocked_reason": reason,
+            }
+
+        olaps = [ds for ds in sources if ds.source_role == SourceRole.OLAP_WAREHOUSE]
+        if not olaps:
+            reason = "NO_OLAP_TARGET_AVAILABLE: 当前数据目录无可用的 OLAP 数仓数据源。"
+            self.runtime_store.record_audit(
+                state["session_id"], state["user_id"], "NO_OLAP_TARGET_AVAILABLE", reason
+            )
+            return {
+                "sop_path": SopPath.BLOCKED.value,
+                "status": "rejected",
+                "blocked_reason": reason,
+            }
+
+        mentioned_olaps = [
+            ds
+            for ds in olaps
+            if ds.engine_dialect.lower() in q_low or ds.source_id.lower() in q_low
+        ]
+        if len(mentioned_olaps) > 1:
+            reason = (
+                "AMBIGUOUS_TARGET_SOURCE: 检测到多个目标 OLAP 数据源"
+                f"（{', '.join(ds.source_id for ds in mentioned_olaps)}），"
+                "请仅指定一个目标数仓。"
+            )
+            self.runtime_store.record_audit(
+                state["session_id"], state["user_id"], "AMBIGUOUS_TARGET_SOURCE", reason
+            )
+            return {
+                "sop_path": SopPath.BLOCKED.value,
+                "status": "rejected",
+                "blocked_reason": reason,
+            }
+
+        target_ds: DataSource | None = mentioned_olaps[0] if len(mentioned_olaps) == 1 else None
+        if target_ds is None and explicit:
+            target_ds = next((ds for ds in olaps if ds.engine_dialect.lower() == explicit), None)
+        if target_ds is None and len(olaps) == 1:
+            target_ds = olaps[0]
+        if target_ds is None:
+            reason = "AMBIGUOUS_TARGET_SOURCE: 未能唯一确定目标 OLAP 数仓数据源。"
+            self.runtime_store.record_audit(
+                state["session_id"], state["user_id"], "AMBIGUOUS_TARGET_SOURCE", reason
+            )
+            return {
+                "sop_path": SopPath.BLOCKED.value,
+                "status": "rejected",
+                "blocked_reason": reason,
+            }
+
+        dialect = target_ds.engine_dialect.lower()
+        dup_reason = self._check_duplicate_table_before_draft(q, dialect)
+        if dup_reason and not state.get("sql_only"):
+            self.runtime_store.record_audit(
+                state["session_id"], state["user_id"], "DUPLICATE_TABLE_EXISTS", dup_reason
+            )
+            return {
+                "sop_path": SopPath.BLOCKED.value,
+                "status": "rejected",
+                "blocked_reason": dup_reason,
+            }
+
+        return self._attach_staged_queue(
+            {
+                "sop_path": SopPath.PATH_B.value,
+                "target_dialect": dialect,
+                "effective_policy": effective_policy.model_dump(mode="json"),
+            },
+            state,
+            SopPath.PATH_B.value,
+            q,
+        )
+
+    def _check_duplicate_table_before_draft(self, query: str, dialect: str) -> str | None:
+        candidate_ddl = draft_ddl_from_user_spec(query, dialect)
+        parsed_info = self._parse_create_table_metadata(candidate_ddl, dialect)
+        if parsed_info is None:
+            return None
+        _, bare_name, cols = parsed_info
+        for mirror in self.hub_client.list_physical_mirrors():
+            if (
+                mirror.engine_dialect.lower() == dialect.lower()
+                and mirror.urn.split(".")[-1].lower() == bare_name.lower()
+            ):
+                existing_sig = [(c.name.lower(), c.data_type.lower()) for c in mirror.columns]
+                new_sig = [(c.name.lower(), c.data_type.lower()) for c in cols]
+                if existing_sig != new_sig:
+                    return (
+                        f"DUPLICATE_TABLE_EXISTS: 表 {mirror.urn} 已存在且列定义不同，"
+                        "请勿重复建表覆盖既有表结构。"
+                    )
+        return None
+
+    @staticmethod
+    def _parse_create_table_metadata(
+        ddl: str, dialect: str
+    ) -> tuple[str, str, list[ColumnMeta]] | None:
+        try:
+            parse_dialect = _to_sqlglot_dialect(dialect)
+            stmt = sqlglot.parse_one(ddl, read=parse_dialect)
+        except Exception:
+            return None
+        if not isinstance(stmt, exp.Create):
+            return None
+        tbl = stmt.find(exp.Table)
+        if tbl is None or not tbl.name:
+            return None
+        schema = tbl.db or os.getenv("ODA_DEFAULT_SCHEMA", "ads")
+        cols = [
+            ColumnMeta(
+                name=c.name,
+                data_type=c.kind.sql(dialect=parse_dialect) if c.kind else "String",
+            )
+            for c in stmt.find_all(exp.ColumnDef)
+            if c.name
+        ]
+        return f"{dialect.lower()}.{schema}.{tbl.name}", tbl.name, cols
 
     @staticmethod
     def _duplicate_job_response(dup_job: dict[str, Any]) -> dict[str, Any]:
@@ -1299,9 +1639,27 @@ class OpenDataAgentGraph:
                     return job
         return None
 
+    def _find_duplicate_active_metric(self, query: str) -> MetricSpec | None:
+        candidates = {c.strip().lower() for c in _extract_offline_metric_names(query) if c.strip()}
+        for active in self.hub_client.list_metrics(active_only=True):
+            terms = {
+                active.metric_id.strip().lower(),
+                active.name.strip().lower(),
+                *(a.strip().lower() for a in active.aliases if a.strip()),
+            }
+            if candidates & terms:
+                return active
+        return None
+
     @staticmethod
+    def _is_pure_metric_create(state: AgentState, q: str) -> bool:
+        return state.get("intent") == IntentType.METRIC_CREATE.value and not any(
+            kw in q for kw in ("建加工表", "建表", "看板", "dashboard")
+        )
+
+    @classmethod
     def _attach_staged_queue(
-        out: dict[str, Any], state: AgentState, sop_path: str, q: str
+        cls, out: dict[str, Any], state: AgentState, sop_path: str, q: str
     ) -> dict[str, Any]:
         if state.get("approval_mode") == "staged" and sop_path in (
             SopPath.PATH_B.value,
@@ -1310,7 +1668,10 @@ class OpenDataAgentGraph:
             queue: list[str] = []
             if sop_path == SopPath.PATH_C.value:
                 queue.append("metric")
-            queue.append("ddl_job")
+                if not cls._is_pure_metric_create(state, q):
+                    queue.append("ddl_job")
+            else:
+                queue.append("ddl_job")
             if state.get("intent") == IntentType.BI_DASHBOARD.value or "看板" in q:
                 queue.append("bi")
             out["stage_queue"] = queue[1:]
@@ -1432,9 +1793,31 @@ class OpenDataAgentGraph:
         if state.get("intent") == IntentType.DATA_INGESTION.value and self.ingestion_port:
             return self._draft_ingestion_pipeline(state)
 
-        if _DESTRUCTIVE_RE.search(q) or _SENSITIVE_COL_RE.search(q):
-            bare = tables[0]["urn"].split(".")[-1] if tables else "target_table"
-            return {"draft_sql": f"SELECT phone FROM {bare}; DROP TABLE {bare}"}  # noqa: S608
+        if state.get("intent") == IntentType.TABLE_CREATE.value:
+            ddl = self._draft_table_create_ddl(state, tables, dialect, feedback)
+            return {
+                "draft_ddl": ddl,
+                "draft_sql": "",
+                "draft_metric_path": "",
+                "bi_draft": {},
+            }
+
+        if (
+            self._get_model("tier_sql") is None
+            and any(kw in q.lower() for kw in OFFLINE_INTENT_KEYWORDS["destructive_intent"])
+        ):
+            reason = (
+                "DESTRUCTIVE_INTENT_FORBIDDEN: 检测到破坏性写/删或敏感列导出请求，"
+                "已被安全门禁显式阻断。"
+            )
+            self.runtime_store.record_audit(
+                state["session_id"], state["user_id"], "DESTRUCTIVE_INTENT_FORBIDDEN", reason
+            )
+            return {
+                "sop_path": SopPath.BLOCKED.value,
+                "status": "rejected",
+                "blocked_reason": reason,
+            }
 
         if sop_path == SopPath.PATH_A.value:
             llm_sql = self._generate_sql_with_llm(state)
@@ -1463,11 +1846,31 @@ class OpenDataAgentGraph:
         if state.get("approval_mode") == "staged" and state.get("current_stage"):
             return self._draft_staged_step(state, tables)
 
-        # Bundled Path B/C
+        return self._draft_bundled_artifacts(state, tables, sop_path, dialect, feedback)
+
+    def _draft_bundled_artifacts(
+        self,
+        state: AgentState,
+        tables: list[dict[str, Any]],
+        sop_path: str,
+        dialect: str,
+        feedback: str,
+    ) -> dict[str, Any]:
+        q = state["canonical_query"]
         draft_metric_path = state.get("draft_metric_path", "")
+        draft_metric_spec: dict[str, Any] = dict(state.get("draft_metric_spec") or {})
         if sop_path == SopPath.PATH_C.value:
-            fields = draft_metric_spec_fields(q, state.get("domain", "default"), feedback, tables)
-            draft_metric_path = self.hub_client.upsert_metric_draft(MetricSpec(**fields))
+            spec_obj = self._draft_metric_spec(state, tables, feedback)
+            draft_metric_path = self.hub_client.upsert_metric_draft(spec_obj)
+            draft_metric_spec = spec_obj.model_dump(mode="json")
+            if self._is_pure_metric_create(state, q):
+                return {
+                    "draft_metric_path": draft_metric_path,
+                    "draft_metric_spec": draft_metric_spec,
+                    "draft_ddl": "",
+                    "draft_sql": "",
+                    "bi_draft": {},
+                }
 
         ddl, sql = draft_ddl_and_query_from_tables(tables, feedback)
         bi_draft = self.bi_port.create_draft_dashboard(
@@ -1475,10 +1878,78 @@ class OpenDataAgentGraph:
         )
         return {
             "draft_metric_path": draft_metric_path,
+            "draft_metric_spec": draft_metric_spec,
             "draft_ddl": ddl,
             "draft_sql": sql,
             "bi_draft": bi_draft,
         }
+
+    def _draft_table_create_ddl(
+        self, state: AgentState, tables: list[dict[str, Any]], dialect: str, feedback: str
+    ) -> str:
+        model = self._get_model("tier_sql")
+        if model is not None:
+            tables_desc = "\n".join(
+                f"- {t['urn']}: {', '.join(c['name'] for c in t.get('columns', []))}"
+                for t in tables
+            ) or "(none)"
+            fb = f"\nRevision feedback: {feedback}" if feedback else ""
+            prompt = self.prompts.render(
+                "ddl_generate",
+                dialect=dialect,
+                dialect_hints=get_dialect_hints(dialect),
+                tables_desc=tables_desc,
+                canonical_query=state["canonical_query"],
+                feedback=fb,
+            )
+            try:
+                resp = model.invoke(
+                    [SystemMessage(content=SYSTEM_LANGUAGE_RULE), HumanMessage(content=prompt)]
+                )
+                raw = _strip_markdown_fences(str(resp.content))
+                if raw:
+                    return raw
+            except Exception:
+                return draft_ddl_from_user_spec(state["canonical_query"], dialect)
+        return draft_ddl_from_user_spec(state["canonical_query"], dialect)
+
+    def _draft_metric_spec(
+        self, state: AgentState, tables: list[dict[str, Any]], feedback: str
+    ) -> MetricSpec:
+        model = self._get_model("tier_sql")
+        if model is not None:
+            tables_desc = "\n".join(
+                f"- {t['urn']}: {', '.join(c['name'] for c in t.get('columns', []))}"
+                for t in tables
+            ) or "(none)"
+            existing = "\n".join(
+                f"- {m.metric_id} ({m.name})" for m in self.hub_client.list_metrics()
+            ) or "(none)"
+            fb = f"\nRevision feedback: {feedback}" if feedback else ""
+            prompt = self.prompts.render(
+                "metric_draft",
+                tables_desc=tables_desc,
+                existing_metrics=existing,
+                canonical_query=state["canonical_query"],
+                feedback=fb,
+            )
+            try:
+                resp = model.invoke(
+                    [SystemMessage(content=SYSTEM_LANGUAGE_RULE), HumanMessage(content=prompt)]
+                )
+                raw = _strip_markdown_fences(str(resp.content))
+                if raw.startswith("{"):
+                    parsed = json.loads(raw)
+                    return MetricSpec.model_validate(parsed)
+            except Exception:
+                fields = draft_metric_spec_fields(
+                    state["canonical_query"], state.get("domain", "default"), feedback, tables
+                )
+                return MetricSpec(**fields)
+        fields = draft_metric_spec_fields(
+            state["canonical_query"], state.get("domain", "default"), feedback, tables
+        )
+        return MetricSpec(**fields)
 
     @staticmethod
     def _unsatisfiable_schema_response(raw_cannot_answer: str) -> dict[str, Any]:
@@ -1504,10 +1975,11 @@ class OpenDataAgentGraph:
         feedback = state.get("revision_feedback", "")
 
         if stage == "metric":
-            fields = draft_metric_spec_fields(q, state.get("domain", "default"), feedback, tables)
-            draft_metric_path = self.hub_client.upsert_metric_draft(MetricSpec(**fields))
+            spec_obj = self._draft_metric_spec(state, tables, feedback)
+            draft_metric_path = self.hub_client.upsert_metric_draft(spec_obj)
             return {
                 "draft_metric_path": draft_metric_path,
+                "draft_metric_spec": spec_obj.model_dump(mode="json"),
                 "draft_ddl": "",
                 "draft_sql": "",
                 "bi_draft": {},
@@ -1536,24 +2008,52 @@ class OpenDataAgentGraph:
         warnings: list[str] = []
         normalized_sql = sql
         retry_action = False
-        is_pure_metric_stage = (
-            state.get("approval_mode") == "staged" and state.get("current_stage") == "metric"
-        )
-        if not is_pure_metric_stage or sql:
+        # Channel 1: Query SQL (skip when empty so pure metric / DDL never hits EMPTY_SQL)
+        if sql.strip():
             eval_res = self.policy_engine.evaluate_sql_ast(
-                sql, dialect=dialect, policy=policy, blacklists=rules
+                sql,
+                dialect=dialect,
+                policy=policy,
+                blacklists=rules,
+                allowed_statements=frozenset({AllowedStatement.SELECT}),
             )
             violations.extend(v.message for v in eval_res.violations)
             warnings.extend(eval_res.warnings)
             normalized_sql = eval_res.normalized_sql
             retry_action = eval_res.action == PolicyAction.FEEDBACK_RETRY
-        if ddl:
+        # Channel 2: DDL
+        if ddl.strip():
+            ddl_allowed = (
+                frozenset({AllowedStatement.CREATE_TABLE})
+                if state.get("intent") == IntentType.TABLE_CREATE.value
+                else None
+            )
             ddl_val = self.validator.validate_safe(
-                ddl, dialect=dialect, blacklists=rules, allow_ddl=True, default_limit=None
+                ddl,
+                dialect=dialect,
+                blacklists=rules,
+                allow_ddl=True,
+                default_limit=None,
+                allowed_statements=ddl_allowed,
             )
             violations.extend(ddl_val.violations)
             if ddl_val.violations:
                 retry_action = False
+        # Channel 3: Metric expression_sql / filter_sql from in-memory draft_metric_spec
+        metric_spec = state.get("draft_metric_spec") or {}
+        for expr_key in ("expression_sql", "filter_sql"):
+            expr_text = str(metric_spec.get(expr_key, "") or "").strip()
+            if expr_text:
+                expr_val = self.validator.validate_safe(
+                    expr_text,
+                    dialect=dialect,
+                    blacklists=rules,
+                    default_limit=None,
+                    allowed_statements=frozenset({AllowedStatement.EXPRESSION}),
+                )
+                violations.extend(expr_val.violations)
+                if expr_val.violations:
+                    retry_action = False
 
         if violations:
             reason = "; ".join(violations)
@@ -1635,7 +2135,7 @@ class OpenDataAgentGraph:
         ddl = state.get("draft_ddl", "")
         sql = state.get("draft_sql", "")
         dialect = state.get("target_dialect", "sqlite")
-        combined = f"{ddl};\n\n{sql}" if ddl else sql
+        combined = f"{ddl};\n\n{sql}" if (ddl and sql) else (ddl or sql)
         return {
             "deliverable_status": "sql_only",
             "status": "completed",
@@ -1713,7 +2213,16 @@ class OpenDataAgentGraph:
         bundle_id = f"rb_{uuid.uuid4().hex[:8]}"
         ingestion_payload = state.get("ingestion_payload", {})
         stage = state.get("current_stage", "")
-        approver_domain = _STAGE_APPROVER_MAP.get(stage, "admin_owner")
+        intent = state.get("intent", "")
+        approver_domain = _STAGE_APPROVER_MAP.get(stage) or (
+            "metric_owner"
+            if intent == IntentType.METRIC_CREATE.value
+            else (
+                "data_eng_owner"
+                if intent in (IntentType.TABLE_CREATE.value, IntentType.ETL_OR_STREAM.value)
+                else ("bi_owner" if intent == IntentType.BI_DASHBOARD.value else "admin_owner")
+            )
+        )
         bundle = ReleaseBundle(
             bundle_id=bundle_id,
             task_id=state["task_id"],
@@ -1784,8 +2293,25 @@ class OpenDataAgentGraph:
     def _node_atomic_commit(self, state: AgentState) -> dict[str, Any]:
         stage = state.get("current_stage", "")
         draft_metric_path = state.get("draft_metric_path", "")
-        if draft_metric_path and (state.get("approval_mode") != "staged" or stage == "metric"):
-            self.hub_client.promote_metric_draft(draft_metric_path)
+        try:
+            if draft_metric_path and (state.get("approval_mode") != "staged" or stage == "metric"):
+                self.hub_client.promote_metric_draft(draft_metric_path)
+            if (
+                state.get("intent") == IntentType.TABLE_CREATE.value
+                and state.get("draft_ddl", "").strip()
+                and (state.get("approval_mode") != "staged" or stage == "ddl_job")
+            ):
+                self._commit_table_create_mirror(state)
+        except (ValueError, OSError) as exc:
+            reason = str(exc)
+            self.runtime_store.record_audit(
+                state["session_id"], state["user_id"], "ATOMIC_COMMIT_FAILED", reason
+            )
+            return {
+                "deliverable_status": "commit_failed",
+                "status": "failed",
+                "final_answer": f"资产提交失败：{reason}",
+            }
 
         bi_draft = state.get("bi_draft", {})
         if bi_draft and bi_draft.get("draft_id"):
@@ -1837,6 +2363,42 @@ class OpenDataAgentGraph:
             "status": "in_progress" if next_stage else "completed",
             "final_answer": f"审批通过并已原子发布（ReleaseBundle: {state.get('bundle_id')}）。",
         }
+
+    def _commit_table_create_mirror(self, state: AgentState) -> None:
+        ddl = state.get("draft_ddl", "")
+        dialect = state.get("target_dialect", "clickhouse").lower()
+        parsed = self._parse_create_table_metadata(ddl, dialect)
+        if parsed is None:
+            raise ValueError("INVALID_CREATE_TABLE_DDL: 无法从 DDL 解析表名与列定义。")
+        urn, bare_name, cols = parsed
+        for mirror in self.hub_client.list_physical_mirrors():
+            if (
+                mirror.engine_dialect.lower() == dialect
+                and mirror.urn.split(".")[-1].lower() == bare_name.lower()
+            ):
+                existing_sig = [(c.name.lower(), c.data_type.lower()) for c in mirror.columns]
+                new_sig = [(c.name.lower(), c.data_type.lower()) for c in cols]
+                if existing_sig == new_sig:
+                    return
+                raise ValueError(
+                    f"DUPLICATE_TABLE_EXISTS: 表 {mirror.urn} 已存在且列定义不同，拒绝覆盖。"
+                )
+        olaps = [
+            ds
+            for ds in self.hub_client.list_data_sources()
+            if ds.source_role == SourceRole.OLAP_WAREHOUSE
+            and ds.engine_dialect.lower() == dialect
+        ]
+        source_id = olaps[0].source_id if olaps else f"dw_{dialect}"
+        self.hub_client.sync_physical_mirror(
+            CatalogPhysicalMirror(
+                urn=urn,
+                source_id=source_id,
+                engine_dialect=dialect,
+                source_system="oda_ddl_commit",
+                columns=cols,
+            )
+        )
 
     def _route_after_commit(self, state: AgentState) -> str:
         if state.get("approval_mode") == "staged":

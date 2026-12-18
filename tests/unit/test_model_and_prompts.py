@@ -172,6 +172,14 @@ def test_all_active_intent_types_classify_and_have_graph_nodes(tmp_path: Path) -
             "把 MySQL 业务表同步到 ClickHouse",
             {"compile_or_draft", "release_gate", "atomic_commit"},
         ),
+        IntentType.METRIC_CREATE: (
+            "新增指标客单价",
+            {"compile_or_draft", "release_gate", "atomic_commit"},
+        ),
+        IntentType.TABLE_CREATE: (
+            "在 ClickHouse 创建表 ads_user_retention_d",
+            {"compile_or_draft", "release_gate", "atomic_commit"},
+        ),
     }
 
     active_intents = {it for it in IntentType if it not in planned_v03_intents}
@@ -181,7 +189,7 @@ def test_all_active_intent_types_classify_and_have_graph_nodes(tmp_path: Path) -
 
     compiled_nodes = set(agent.graph.get_graph().nodes)
     for expected_intent, (query, expected_nodes) in canonical_cases.items():
-        actual_intent, _, _, _ = agent._classify_intent(query)
+        actual_intent = agent._classify_intent(query).intent
         assert actual_intent == expected_intent.value, (
             f"Expected {expected_intent.value} for {query!r}, got {actual_intent!r}"
         )
@@ -225,10 +233,10 @@ def test_tier_fast_intent_classify_routes_meta_qa_and_falls_back_on_malformed_ou
         tmp_path / "fallback",
         tier_models={"tier_fast": malformed_spy},
     )
-    fallback_intent, _, inline_chart, _ = agent_fallback._classify_intent(ambiguous_query)
+    fb_cls = agent_fallback._classify_intent(ambiguous_query)
     assert len(malformed_spy.calls) == 1
-    assert fallback_intent == IntentType.DATA_QUERY.value
-    assert inline_chart is False
+    assert fb_cls.intent == IntentType.DATA_QUERY.value
+    assert fb_cls.inline_chart is False
 
 
 def test_cross_domain_logistics_pool_works_without_agent_changes(tmp_path: Path) -> None:

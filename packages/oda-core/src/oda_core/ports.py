@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Protocol, runtime_checkable
 
 from oda_core.models import (
+    AllowedStatement,
     BlacklistRule,
     CatalogBusinessOverlay,
     CatalogPhysicalMirror,
@@ -73,6 +74,8 @@ class HubClient(Protocol):
     def decide_release(self, bundle_id: str, decision: ReleaseDecision) -> ReleaseBundle: ...
     def find_data_source(self, host: str, port: int) -> DataSource | None: ...
     def list_data_sources(self) -> list[DataSource]: ...
+    def list_metrics(self, active_only: bool = True) -> list[MetricSpec]: ...
+    def list_physical_mirrors(self) -> list[CatalogPhysicalMirror]: ...
     def register_data_source(self, source: DataSource) -> DataSource: ...
     def sync_physical_mirror(
         self, mirror: CatalogPhysicalMirror
@@ -101,6 +104,7 @@ class SqlEnginePort(Protocol):
         blacklists: list[BlacklistRule] | None = None,
         allow_ddl: bool = False,
         default_limit: int | None = 100,
+        allowed_statements: frozenset[AllowedStatement] | None = None,
     ) -> SqlValidationResult: ...
 
     def transpile(self, sql: str, read_dialect: str, write_dialect: str) -> str: ...
@@ -234,4 +238,5 @@ class PolicyEnginePort(Protocol):
         blacklists: list[BlacklistRule] | None = None,
         allow_ddl: bool = False,
         explain_result: QueryExplainResult | None = None,
+        allowed_statements: frozenset[AllowedStatement] | None = None,
     ) -> PolicyEvaluationResult: ...

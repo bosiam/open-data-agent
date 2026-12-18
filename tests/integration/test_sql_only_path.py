@@ -78,5 +78,5 @@ def test_sql_only_still_blocks_destructive_and_sensitive_sql(tmp_path: Path) -> 
         config={"configurable": {"thread_id": "t_sql2"}},
     )
     assert out["status"] == "rejected"
-    assert "NO_DELETE_VIOLATION" in out["blocked_reason"]
+    assert "DESTRUCTIVE_INTENT_FORBIDDEN" in out["blocked_reason"]
     assert spy.execute_calls == 0

@@ -174,3 +174,52 @@ def test_rc05_governance_rules_and_unified_blacklists_contract(temp_pool: Path) 
     blacklists = client.list_blacklists()
     patterns = {b.target_pattern for b in blacklists}
     assert {"ods_raw.*", "*.phone", "*.id_card"}.issubset(patterns)
+
+
+def test_am06_hub_client_metrics_mirrors_and_insert_only_idempotent_promote(
+    temp_pool: Path,
+) -> None:
+    """AM-06: list_metrics, list_physical_mirrors, METRIC_CREATE recall, insert-only."""
+    repo = YamlFileHubRepository(temp_pool)
+    client = InProcessHubClient(repo)
+    assert isinstance(client, HubClient)
+
+    assert any(m.metric_id == "dau" for m in client.list_metrics())
+    assert any(p.urn == "traffic.ads_traffic_dau_d" for p in client.list_physical_mirrors())
+
+    recalled = client.recall_context(
+        ContextRecallRequest(canonical_query="新增指标 DAU", intent=IntentType.METRIC_CREATE)
+    )
+    assert any(m.metric_id == "dau" for m in recalled.metrics)
+
+    # 1. Duplicate name/alias conflict raises DUPLICATE_METRIC_EXISTS (case-insensitive exact match)
+    dup_draft = MetricSpec(
+        metric_id="custom_dau_2",
+        name="dau",
+        aliases=["日活"],
+        definition="Duplicate DAU test",
+        expression_sql="COUNT(user_id)",
+        bound_tables=["traffic.ads_traffic_dau_d"],
+    )
+    dup_path = repo.save_metric_draft(dup_draft)
+    with pytest.raises(ValueError, match="DUPLICATE_METRIC_EXISTS"):
+        repo.promote_metric_draft(dup_path)
+
+    # 2. Brand-new metric promotes cleanly, and exact same replay is idempotent
+    aov_draft = MetricSpec(
+        metric_id="aov",
+        name="客单价",
+        aliases=["平均客单价"],
+        definition="Average order value",
+        expression_sql="SUM(pay_amount) / COUNT(order_id)",
+        filter_sql="is_test = 0",
+        bound_tables=["trade.dwd_trade_orders_d"],
+    )
+    aov_path = repo.save_metric_draft(aov_draft)
+    promoted1 = repo.promote_metric_draft(aov_path)
+    assert promoted1 is not None
+    assert promoted1.metric_id == "aov"
+    promoted2 = repo.promote_metric_draft(aov_path)
+    assert promoted2 is not None
+    assert promoted2.metric_id == "aov"
+    assert sum(1 for m in repo.list_metrics() if m.metric_id == "aov") == 1
