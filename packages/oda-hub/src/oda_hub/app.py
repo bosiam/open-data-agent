@@ -17,6 +17,7 @@ from oda_adapters.local_adapters import (
     SqliteQueryAdapter,
 )
 from oda_adapters.mock_adapters import JsonlFileTracingAdapter, MockBIAdapter
+from oda_adapters.otel_tracing import build_tracing_adapter
 from oda_agent.graph import OpenDataAgentGraph
 from oda_agent.model_router import BuiltinLangChainRouter, ModelTier
 from oda_agent.runtime_store import SqliteCheckpointSaver, SqliteRuntimeStore
@@ -93,7 +94,7 @@ def build_runtime(
     bi_port = MockBIAdapter()
     runtime_store = SqliteRuntimeStore(runtime_db_path)
     checkpointer = SqliteCheckpointSaver(runtime_db_path)
-    tracer = JsonlFileTracingAdapter(trace_log_path) if trace_log_path else None
+    tracer = build_tracing_adapter(trace_log_path) if trace_log_path else None
 
     chat_model = None
     tier_models: dict[ModelTier, Any] = {}

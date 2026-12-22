@@ -12,6 +12,13 @@ dependencies = [
     "oda-adapters",
 ]
 
+[project.optional-dependencies]
+observability = [
+    "opentelemetry-sdk>=1.25.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.25.0",
+    "openinference-instrumentation-langchain>=0.1.0",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8.3.0",

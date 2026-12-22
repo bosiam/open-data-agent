@@ -11,7 +11,8 @@ from typing import Any
 from oda_core.security import SqlglotValidator
 
 _SECRET_PATTERN = re.compile(
-    r"(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|password\s*=\s*'[^']*')",
+    r"(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|"
+    r"(?:password|passwd|pwd)\s*[:=]\s*(?:'[^']*'|\"[^\"]*\"|[^\s\"',}]+))",
     re.IGNORECASE,
 )
 

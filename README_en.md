@@ -157,6 +157,10 @@ uv run python scripts/oda_mcp_server.py
 
 # 6. Launch FastAPI Gateway + Swagger UI (http://127.0.0.1:8000/docs, includes GET /api/admin/traces)
 uv run --with uvicorn python scripts/oda_cli.py serve --provider gemini
+
+# 7. (Optional) Enable lightweight local Arize Phoenix tracing (OTLP/HTTP, http://localhost:6006)
+uv sync --extra observability && PHOENIX_ENABLE_AUTH=false uvx --from arize-phoenix phoenix serve
+# Set PHOENIX_COLLECTOR_ENDPOINT=http://localhost:6006/v1/traces in .env to auto-export spans
 ```
 
 ---

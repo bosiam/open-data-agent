@@ -29,7 +29,7 @@
 | **领域技能包** | `SkillRegistryPort` | `list_skill_summaries()`、`match_skills(query)`、`load_skill(skill_id)` | `LocalFilesystemSkillAdapter` | Git / S3 远程 Skill 仓库 |
 | **审批与通知** | `ApprovalPort` + `NotificationPort` | `create_approval(bundle)`、`send_card(target, payload)` | `BuiltinWorkbenchApproval` + `WebhookNotifier` | 外部审批 API / Jira / 飞书 / 企微 / Slack |
 | **存储与锁** | `CheckpointStore` / `MemoryStore` / `LockPort` | LangGraph `BaseCheckpointSaver`、`BaseStore`、`acquire(key, ttl)` | MVP SQLite+InMemory / 生产 Postgres+Redis | Qdrant / OpenSearch / Etcd |
-| **可观测追踪** | `TracingPort`（OTel 标准） | 标准 OTel Span 导出与 Trace URL 解析 | `OTelLangfuseAdapter` | Arize Phoenix / Jaeger / Grafana Tempo |
+| **可观测追踪** | `TracingPort`（OTel 标准） | 标准 OTel Span 导出与 Trace URL 解析 | `OtlpTracingAdapter`（默认直连 Arize Phoenix，兼通 OTLP）+ `JsonlFileTracingAdapter` | Langfuse v3 / Jaeger / Grafana Tempo |
 
 ---
 
@@ -58,10 +58,10 @@ stateDiagram-v2
     }
 ```
 
-- **两套可观测体系的职责边界（内嵌全路径轨迹 vs 外部 Langfuse）**：
+- **两套可观测体系的职责边界（内嵌全路径轨迹 vs 外部 OTLP / Arize Phoenix）**：
   - **1. 平台内嵌执行轨迹（`_wrap_node` → `execution_trace` + `oda_traces.jsonl`）**：覆盖全部 15 个图节点（零漏点），自动记录每次问答的**节点序列（`execution_path`）、单步耗时（`latency_ms`）、结果态（`ok` / `blocked` / `interrupted` / `error`）与人类可读摘要**，同步返回给 `ChatResponse`、CLI 与 0-Token CI 路径断言测试；**绝不存几十 KB 的 Prompt 原文**。
-  - **2. 外部 Langfuse 深度可观测（`TracingPort.get_callbacks()`）**：通过同一 `trace_id` + `session_id` 注入 LangGraph `config={"callbacks": [...], "metadata": {"langfuse_session_id": ..., "langfuse_user_id": ...}}`，专责记录**脱敏后的完整 Prompt / Completion 原文、Token 消耗与美元费用、嵌套 Span 树与在线打分**（未配 Key 时零开销返回 `[]`）。
-  - **脱敏红线**：所有 Trace 写入 `oda_traces.jsonl` 或导出至 Langfuse 前强制经 `redact_sensitive()` 剔除 API Key、数据库凭证与 L3/L4 明文。
+  - **2. 外部 OTLP 深度可观测（`OtlpTracingAdapter`，默认直连 Arize Phoenix）**：在 `build_runtime()` 中按 `PHOENIX_COLLECTOR_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT` 自动装配，基于 OpenTelemetry OTLP/HTTP 与 `openinference-instrumentation-langchain` 自动采集完整 LangGraph 嵌套 Span 树、Prompt/Completion 原文与 Token 耗时（同协议兼通 Langfuse v3 / Jaeger / Grafana Tempo）；未安装 `observability` 可选依赖或 Collector 不可达时 **Fail-Open** 静默退回本地 JSONL，不阻塞主流程。
+  - **脱敏红线**：所有 Trace 写入 `oda_traces.jsonl` 或导出至 OTLP/Phoenix 前强制经 `redact_sensitive()` 剔除 API Key 与明文密码（含带引号及无引号 `password=` / `passwd=` / `pwd=`）。
 
 #### 人类可读日志查询方法
 

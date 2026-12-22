@@ -157,6 +157,10 @@ uv run python scripts/oda_mcp_server.py
 
 # 6. 启动 FastAPI 网关与 Swagger UI（http://127.0.0.1:8000/docs，含 GET /api/admin/traces）
 uv run --with uvicorn python scripts/oda_cli.py serve --provider gemini
+
+# 7. （可选）接入轻量开源 Arize Phoenix 链路监控（OTLP/HTTP，http://localhost:6006）
+uv sync --extra observability && PHOENIX_ENABLE_AUTH=false uvx --from arize-phoenix phoenix serve
+# 在 .env 中设置 PHOENIX_COLLECTOR_ENDPOINT=http://localhost:6006/v1/traces 即可自动上报（本地开发关鉴权防 401）
 ```
 
 ---
