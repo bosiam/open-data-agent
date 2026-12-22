@@ -20,6 +20,7 @@
 | **Eval** | [engineering/eval-report.md](engineering/eval-report.md) | **量化评测与 Badcase 报告**：15 项 0-Token 量化指标（Recall@K / 准确率 / 护栏 / Skill 路由）与 `BC-01`~`BC-05` 归因 | 研发 / QA / 算法 |
 | **Nodes** | [engineering/nodes-dependency-analysis.md](engineering/nodes-dependency-analysis.md) | **15 节点依赖与状态读写矩阵**：每个节点的 `AgentState` 读写契约、Port/LLM/Prompt 依赖与测试难度 | Agent 研发 / 重构 |
 | **Testing** | [engineering/mock-strategy-guide.md](engineering/mock-strategy-guide.md) | **测试可信度分层与 Mock 红线**：L1–L4 真实度矩阵、`SpyChatModel` 规范与 5 条测试红线 | 全员 / QA |
+| **Reliability** | [engineering/llm-reliability-and-guardrails.md](engineering/llm-reliability-and-guardrails.md) | **LLM 不稳定性工程治理与确定性防线**：4 类 LLM 故障模式防御矩阵、有界自愈/防旁路链路与生产化加固清单 | 架构师 / Agent 研发 |
 | **Audit** | [engineering/commit-retrospective-and-paradigm-audit.md](engineering/commit-retrospective-and-paradigm-audit.md) | **Commit 历史工程复盘与范式审计**：全量 18 次提交的批量改动量化分析、设计 vs 执行根因归因与纠偏方案 | 架构师 / 维护者 |
 | **Changelog** | [engineering/harness-changelog.md](engineering/harness-changelog.md) | **工程演进日志**：踩坑根因下沉表与工作流/Lint/测试规范迭代记录（仓库协作约定见 [AGENTS_zh.md](../AGENTS_zh.md) / [AGENTS.md](../AGENTS.md)） | 研发 / 维护者 |
 

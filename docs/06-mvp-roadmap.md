@@ -59,3 +59,7 @@
   - 补齐 `sessions` 表、富结构 `task_messages`（`trace_id` / `draft_sql` / `chart_spec` / `execution_path`）与 `GET /api/sessions` 历史回放接口，以及 `user_preferences` 写入入口。
   - `memory_cases` 命名空间隔离（`personal:{user_id}` vs `org:{domain}`）与统一门禁：个人案例仅过自动脱敏护栏，**组织共享案例与记忆变更复用 `ReleaseBundle` + 域 Owner 审批 + SoD**（Owner 驳回签署的 Badcase 经脱敏后直接生效）。
   - `memory_cases` 双层过期失效（禁物理删除）：Sliding TTL（个人 90 天 / 组织 180 天，软标 `expired`）+ 元数据变更主动失效（表 `drift_warning`/下线、指标 `version` 升级、新增黑名单时标 `stale`），并打通 `active` 案例召回注入 `sql_generate.md` 闭环。
+- [ ] **LLM 稳定性生产加固（对应 `docs/engineering/llm-reliability-and-guardrails.md`）**
+  - 为 `BuiltinLangChainRouter` 增加可配置 `timeout`、`max_retries` 与按 Tier 配置的主备 Provider 自动故障转移/熔断机制。
+  - 对支持原生 Structured Outputs 的模型启用 `with_structured_output()` / `response_format` 解码层约束（保留 Pydantic 校验兜底）。
+  - 为 LLM 异常降级路径补充显式 `degraded=true` 标记与原因码并透出至 Trace/API 响应；接入定时 L4 在线模型回归监控上游模型漂移。
